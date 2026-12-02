@@ -20,6 +20,8 @@ pub type SOCKET = usize;
 pub type DWORD = u32;
 pub type UINT = u32;
 pub type LPCWSTR = *const u16;
+pub type HMODULE = isize;
+pub type HKEY = isize;
 
 pub const TRUE: BOOL = 1;
 pub const FALSE: BOOL = 0;
@@ -357,6 +359,39 @@ extern "system" {
     pub fn GlobalUnlock(mem: HANDLE) -> BOOL;
     pub fn GlobalFree(mem: HANDLE) -> HANDLE;
     pub fn GlobalSize(mem: HANDLE) -> usize;
+    pub fn LoadLibraryW(name: LPCWSTR) -> HMODULE;
+    pub fn GetProcAddress(module: HMODULE, name: *const i8) -> *mut c_void;
+    pub fn FreeLibrary(module: HMODULE) -> BOOL;
+    pub fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
+    pub fn QueryFullProcessImageNameW(
+        process: HANDLE,
+        flags: DWORD,
+        buffer: *mut u16,
+        size: *mut u32,
+    ) -> BOOL;
+}
+
+// ---------------------------------------------------------------------------
+// advapi32 (installation path discovery)
+// ---------------------------------------------------------------------------
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn RegOpenKeyExW(
+        key: HKEY,
+        sub_key: LPCWSTR,
+        options: u32,
+        desired: u32,
+        result: *mut HKEY,
+    ) -> i32;
+    pub fn RegQueryValueExW(
+        key: HKEY,
+        value_name: LPCWSTR,
+        reserved: *mut u32,
+        kind: *mut u32,
+        data: *mut u8,
+        size: *mut u32,
+    ) -> i32;
+    pub fn RegCloseKey(key: HKEY) -> i32;
 }
 
 // ---------------------------------------------------------------------------
@@ -511,6 +546,8 @@ pub struct GdiplusStartupInput {
 }
 
 pub const PIXEL_FORMAT_24BPP_RGB: i32 = 0x00021808;
+/// 32bpp with the alpha channel ignored (screen captures come back with 0 alpha).
+pub const PIXEL_FORMAT_32BPP_RGB: i32 = 0x000D200B;
 
 #[link(name = "gdiplus")]
 extern "system" {
@@ -535,6 +572,14 @@ extern "system" {
         filename: *const u16,
         clsid_encoder: *const GUID,
         encoder_params: *const c_void,
+    ) -> i32;
+    pub fn GdipCreateBitmapFromScan0(
+        width: i32,
+        height: i32,
+        stride: i32,
+        format: i32,
+        scan0: *mut u8,
+        bitmap: *mut *mut c_void,
     ) -> i32;
     pub fn GdipDisposeImage(image: *mut c_void) -> i32;
     pub fn GdipGetImageWidth(image: *mut c_void, width: *mut u32) -> i32;
@@ -1250,3 +1295,116 @@ pub fn click_here(wait_secs: f64) {
     }
     crate::util::sleep(wait_secs);
 }
+
+// ---------------------------------------------------------------------------
+// dynamic loading, process paths and the registry (WeChat OCR discovery)
+// ---------------------------------------------------------------------------
+
+pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as i32 as isize;
+pub const KEY_READ: u32 = 0x0002_0019;
+pub const REG_SZ: u32 = 1;
+pub const REG_EXPAND_SZ: u32 = 2;
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+/// Loads a DLL by path. Callers keep the module for the whole process: the OCR
+/// runtime keeps worker threads inside it, unloading it would crash.
+pub fn load_library(path: &str) -> Option<HMODULE> {
+    let name = wide(path);
+    let module = unsafe { LoadLibraryW(name.as_ptr()) };
+    if module == 0 {
+        None
+    } else {
+        Some(module)
+    }
+}
+
+/// Resolves one exported symbol by name.
+pub fn proc_address(module: HMODULE, name: &str) -> *mut c_void {
+    if module == 0 || name.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let mut bytes: Vec<u8> = name.as_bytes().to_vec();
+    bytes.push(0);
+    unsafe { GetProcAddress(module, bytes.as_ptr() as *const i8) }
+}
+
+/// Reads a REG_SZ / REG_EXPAND_SZ value below the given root key.
+pub fn read_registry_string(root: HKEY, sub_key: &str, value_name: &str) -> Option<String> {
+    let sub = wide(sub_key);
+    let mut key: HKEY = 0;
+    let opened = unsafe { RegOpenKeyExW(root, sub.as_ptr(), 0, KEY_READ, &mut key) };
+    if opened != 0 || key == 0 {
+        return None;
+    }
+    let name = wide(value_name);
+    let mut kind: u32 = 0;
+    let mut size: u32 = 0;
+    let status = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    let mut result = None;
+    if status == 0 && size > 0 && size <= 65536 && (kind == REG_SZ || kind == REG_EXPAND_SZ) {
+        let mut buffer = vec![0u8; size as usize];
+        let mut written = size;
+        let status = unsafe {
+            RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                buffer.as_mut_ptr(),
+                &mut written,
+            )
+        };
+        if status == 0 {
+            let units: Vec<u16> = buffer
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .take_while(|unit| *unit != 0)
+                .collect();
+            let text = String::from_utf16_lossy(&units).trim().to_string();
+            if !text.is_empty() {
+                result = Some(text);
+            }
+        }
+    }
+    unsafe {
+        RegCloseKey(key);
+    }
+    result
+}
+
+/// Absolute image path of a running process (fallback for locating WeChat).
+pub fn process_image_path(pid: u32) -> Option<PathBuf> {
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut buffer = vec![0u16; 1024];
+    let mut size: u32 = buffer.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 || size == 0 {
+        return None;
+    }
+    buffer.truncate(size as usize);
+    let text = String::from_utf16_lossy(&buffer);
+    if text.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(text))
+    }
+}
+

@@ -24,6 +24,7 @@ mod keys;
 mod md5;
 mod monitor;
 mod ocr;
+mod pb;
 mod queue;
 mod uia;
 mod uia_gen;
@@ -32,6 +33,7 @@ mod visual;
 mod wechat;
 mod win;
 mod winrt;
+mod wxocr;
 
 fn usage() {
     println!("微信自动化服务 (Rust 零依赖版)");
@@ -43,7 +45,7 @@ fn usage() {
     println!("  send      命令行发送消息（等价于 skill_cli.py），加 --visual 走视觉兜底");
     println!("  monitor   微信掉线监控（等价于 monitor.py）");
     println!("  doctor    只读诊断：打印 UI Automation 树，排查找不到微信控件的问题");
-    println!("  ocr       视觉兜底：用系统中文 OCR 识别微信窗口/图片文字（调参与排障）");
+    println!("  ocr       视觉兜底：用微信内置 / Windows 系统 OCR 识别微信窗口/图片文字（调参与排障）");
     println!("  init      生成 config.json（随机 token），可加 --force / --port / --path");
     println!();
     println!("示例:");
@@ -88,5 +90,7 @@ fn main() {
             2
         }
     };
+    // 停掉微信 OCR 子进程（若本次运行启动过），避免留下孤儿进程。
+    wxocr::shutdown();
     std::process::exit(code);
 }

@@ -59,7 +59,7 @@ pub fn run() -> i32 {
         queue.set_visual(true);
         log_info!(
             TARGET,
-            "已启用视觉兜底模式（截图 + 系统 OCR），将不使用 UI Automation"
+            "已启用视觉兜底模式（截图 + OCR），将不使用 UI Automation"
         );
     }
     queue.start();

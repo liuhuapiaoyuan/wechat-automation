@@ -75,7 +75,7 @@ pub struct MessageQueue {
     shared: Arc<Shared>,
     message_interval: f64,
     lock_mouse_during_send: Option<bool>,
-    /// 视觉兜底模式：UIA 不可用（如微信 4.x 空 UI 树）时改用截图 + 系统 OCR。
+    /// 视觉兜底模式：UIA 不可用（如微信 4.x 空 UI 树）时改用截图 + OCR。
     visual: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -468,7 +468,7 @@ fn process_queue(
                     match Visual::from_config() {
                         Ok(value) => {
                             visual = Some(value);
-                            log_info!(TARGET, "视觉兜底模式已就绪（截图 + 系统 OCR）");
+                            log_info!(TARGET, "视觉兜底模式已就绪（截图 + OCR）");
                         }
                         Err(error) => {
                             log_error!(TARGET, "视觉兜底模式不可用: {}", error);

@@ -121,7 +121,7 @@ pub fn config_body(token: &str, port: u16) -> String {
     out.push_str("  \"message_interval\": 1,\n");
     out.push_str("  \"lock_mouse_during_send\": false,\n");
     out.push_str("  \"visual\": false,\n");
-    out.push_str("  \"ocr_scale\": 4,\n");
+    out.push_str("  \"ocr_engine\": \"auto\",\n");
     out.push_str("  \"log_level\": \"INFO\",\n");
     out.push_str("  \"log_file\": \"wechat_automation.log\",\n");
     out.push_str("  \"monitor_interval\": 0,\n");

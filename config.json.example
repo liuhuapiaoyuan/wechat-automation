@@ -5,7 +5,7 @@
   "message_interval": 1,
   "lock_mouse_during_send": false,
   "visual": false,
-  "ocr_scale": 4,
+  "ocr_engine": "auto",
   "log_level": "INFO",
   "log_file": "wechat_automation.log",
   "monitor_interval": 0,

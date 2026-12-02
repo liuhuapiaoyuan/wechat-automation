@@ -25,12 +25,14 @@
 | — | `src/uia_gen.rs` | **新增**：按 `UIAutomationClient.h` 生成的 COM 常量与 vtable 布局 |
 | —（原版无此能力） | `src/capture.rs` | **新增**：`BitBlt` 截图（整屏 / 窗口区域），产出 top-down BGRA |
 | —（原版无此能力） | `src/winrt.rs` | **新增**：手写 WinRT ABI：`HSTRING`、`RoGetActivationFactory`、`IInspectable` 对象包装 |
-| —（原版无此能力） | `src/ocr.rs` | **新增**：调用系统 `Windows.Media.Ocr` 做中文识别、文本行归一化与相似度 |
+| —（原版无此能力） | `src/pb.rs` | **新增**：protobuf lite，编解码 wxocr 的 mojo 请求/响应 |
+| —（原版无此能力） | `src/ocr.rs` | **新增**：OCR 引擎调度（微信内置优先、系统 `Windows.Media.Ocr` 回退）、文本行归一化与相似度 |
+| —（原版无此能力） | `src/wxocr.rs` | **新增**：微信 4.x 内置 OCR（发现 `mmmojo.dll` 与 WeChatOcr 插件、拉起 `--type=wxocr` 子进程、mojo 握手与识别） |
 | —（原版无此能力） | `src/visual.rs` | **新增**：视觉兜底发送（截图 + OCR 定位/核验），`send --visual` 与 `ocr` 子命令的实现 |
 
 `src/wechat.rs` 是最重的一块（约 49 KB），它合并了 Python 版 `wechat_controller.py` 的完整流程；拆出来的 `uia.rs` / `keys.rs` / `clipboard.rs` / `image.rs` 只是把「怎么调 UIA」「怎么按键」「怎么放剪贴板」「怎么处理图片」四种底层能力分开，业务流程仍然集中在 `wechat.rs`，方便逐段对照原实现。
 
-`src/visual.rs` 是原版完全没有的第二条发送通道：微信 4.x 在部分账号上不暴露 UI Automation 树（主窗口只有 2 个后代控件），此时 `wechat.rs` 的整条 UIA 路径必然失败，视觉模式改走「截图 → 系统 OCR 定位 → 鼠标点击 → OCR 核验 → 剪贴板粘贴 → 回车」。两条通道共用 `SendResult`、结果码风格和发送锁，但互不依赖；`send --visual` 与 `config.json` 的 `visual: true` 决定走哪条。
+`src/visual.rs` 是原版完全没有的第二条发送通道：微信 4.x 在部分账号上不暴露 UI Automation 树（主窗口只有 2 个后代控件），此时 `wechat.rs` 的整条 UIA 路径必然失败，视觉模式改走「截图 → 中文 OCR（微信内置优先）定位 → 鼠标点击 → OCR 核验 → 剪贴板粘贴 → 回车」。两条通道共用 `SendResult`、结果码风格和发送锁，但互不依赖；`send --visual` 与 `config.json` 的 `visual: true` 决定走哪条。
 
 ## 2. 第三方依赖替换
 
@@ -38,14 +40,14 @@
 | --- | --- | --- | --- |
 | **Flask** | HTTP 服务 | `src/http_server.rs`：Winsock TCP，一连接一线程，支持 `Content-Length` 与 chunked 请求体 | 状态码（200/400/401/500）与错误语义一致；响应带 `Connection: close` |
 | **requests** | 下载图片、调 WPush | `src/http_client.rs`：WinHTTP | 超时、User-Agent、重试次数（3 次 / 间隔 1.0 秒）一致 |
-| **Pillow** | 图片解码/编码 | `src/image.rs`：GDI+ | 下载图先校验再重编码为 PNG，缓存 `%TEMP%\wechat_image_cache`；剪贴板图片写 `CF_DIB` |
+| **Pillow** | 图片解码/编码 | `src/image.rs`：GDI+ 解码 + 纯 Rust PNG 编码（stored deflate） | 下载图先校验再重编码为 PNG，缓存 `%TEMP%\wechat_image_cache`；剪贴板图片写 `CF_DIB` |
 | **pyperclip** | 剪贴板文本 | `src/clipboard.rs`：`CF_UNICODETEXT` | 写入后回读比对，3 次重试 |
 | **pywin32** | 窗口/消息/剪贴板/DIB/HDROP | `src/win.rs` + `src/clipboard.rs`：手写 `extern "system"` | 同一批 Win32 API，同一套调用顺序 |
 | **uiautomation** | UIA 驱动 | `src/uia.rs` + `src/uia_gen.rs`：手写 COM vtable 调 `IUIAutomation` | 限深先序 DFS、`searchDepth` 语义、控件匹配顺序一致 |
 | **Appium / selenium** | 原项目里的可选自动化通道 | 未移植 | 统一走 UIA；发送流程不依赖任何浏览器/移动端驱动 |
 | **pytest** | 测试 | `cargo test`（`#[cfg(test)]` 模块） | 覆盖 JSON、配置默认值、SendKeys 记号、MD5 等纯逻辑；端到端发送需真实微信，不写成自动化测试 |
 | —（视觉模式用） | 截图 | `src/capture.rs`：`GetDC` / `BitBlt` / `GetDIBits` | 32bpp top-down BGRA，与 OCR 的 `SoftwareBitmap(Bgra8)` 直接对接 |
-| —（视觉模式用） | 中文 OCR | `src/ocr.rs` + `src/winrt.rs`：系统 `Windows.Media.Ocr` | 不下载模型、不引入 crate；只用系统已安装的中文识别组件 |
+| —（视觉模式用） | 中文 OCR | `src/ocr.rs` + `src/wxocr.rs` + `src/pb.rs` + `src/winrt.rs`：优先微信 4.x 自带 wxocr（手写 mmmojo IPC + protobuf），回退系统 `Windows.Media.Ocr` | 不下载模型、不引入 crate；微信 OCR 直接复用本机已安装的 WeChatOcr 插件与模型，系统 OCR 只用系统已安装的中文识别组件 |
 
 除此之外没有别的依赖。`Cargo.toml` 的 `[dependencies]` 保持为空，没有 `build.rs`，没有 vendored C 代码。
 
@@ -131,12 +133,14 @@
 
 1. `EnumWindows` 找微信主窗口（`Qt*` 类名 + 标题「微信」，或 `WeChatMainWndForPC`），必要时回退到 UIA 元素的 `NativeWindowHandle`；窗口被最小化到托盘时句柄仍在，允许隐藏窗口。
 2. `ShowWindow` + `SetForegroundWindow` 最多 4 次；仍不在前台就 `WINDOW_NOT_FOREGROUND` / `VISUAL_UNAVAILABLE` 中止，绝不把按键发给别的程序。
-3. `Ctrl+F` → `Ctrl+A` `Back` → 剪贴板写入名称 → `Ctrl+V` → 截屏 → 放大 4 倍 → OCR。
+3. `Ctrl+F` → `Ctrl+A` `Back` → 剪贴板写入名称 → `Ctrl+V` → 截屏 → OCR：微信内置引擎按原图识别（默认 1x），系统引擎默认 4 倍双三次放大；`config.json` 的 `ocr_engine` / `ocr_scale` 可改。
 4. 只在「结果列」范围内（窗口左侧约 0.35 宽、纵向 0.10H 以下）找**归一化后逐字相等**的行；找不到退化为相似度 ≥ 0.8 的候选，但点击后一定会核验标题。
 5. 点击候选行中心 → 等 0.7 秒 → OCR 顶部标题区（从 0.28W 起，避免切掉第一个字）→ 与目标比对（相等 / 包含 / 相似度 ≥ 0.7）。
 6. 粘贴内容 → OCR 输入区（窗口底部往上 195px 到 40px）确认读到预期文字 → `Enter` → 成功。
 
-OCR 在汉字之间会插空格、偶尔认成形近字（如「输」→「蝓」），所以比较前先 `normalize()`（去空格标点、常见繁简形归一），再允许相似度容错；容错只用于「核验」，搜索定位仍要求逐字匹配或高相似度，两道关都不放过歧义。
+OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「输」→「蝓」；微信 OCR 在实测中直接给出「文件传输助手」原文），所以比较前先 `normalize()`（去空格标点、常见繁简形归一），再允许相似度容错；容错只用于「核验」，搜索定位仍要求逐字匹配或高相似度，两道关都不放过歧义。
+
+`ocr_engine=auto` 时优先微信内置 OCR：从注册表 `HKCU\Software\Tencent\Weixin`（或 `WeChat`）的 `InstallPath`、`mmmojo.dll` 所在版本目录、`%APPDATA%\Tencent\xwechat\XPlugin\plugins\WeChatOcr\<ver>\extracted` 发现依赖，调用 mmmojo 的 `StartMMMojoEnvironment`，由它按 `EXE_PATH` / `app-path` / `type=wxocr` 参数拉起 `Weixin.exe` 子进程，经共享内存握手后发 protobuf 识别请求；识别完回收子进程。微信 OCR 不可用时自动回退 `Windows.Media.Ocr`。注意视觉线程不能调用 `SetThreadDesktop`（`win::attach_to_default_desktop()`）：先切到 `default` 桌面再初始化 mmmojo 会以 `0x80000003`（STATUS_BREAKPOINT）终止进程，`Visual::attach` 已刻意不调用它。
 
 按键全部经过 `keys::send_keys` 的记号解释器，支持的记号与原版相同：`{Ctrl}f`、`{Ctrl}{Alt}w`、`{Ctrl}a{Back}`、`{Shift}{Enter}`；普通字符用 `SendInput` + `KEYEVENTF_UNICODE`，避免输入法状态影响。
 
@@ -170,8 +174,8 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如「输」→「蝓�
 | HTTP 服务端加上限（8 KiB 请求行 / 64 KiB 头 / 8 MiB 体 / 128 连接 / 30 秒超时） | 手写 TCP 服务不能像 Flask 那样依赖成熟框架，必须有边界防护 |
 | 发送入口 `catch_unwind` / 发送锁 unwind 时解锁 | Rust panic 不能穿透到队列线程；`BlockInput` 必须保证释放 |
 | SendKeys 花括号转义用 `{{}` / `{}}` | Python 版的 `{{` / `}}` 对 `uiautomation.SendKeys` 非法，属于原版 bug 修正 |
-| 新增视觉兜底通道（截图 + 系统 OCR） | Python 版只走 UIA；微信 4.x 空树时原版直接失效，视觉通道是能力补充而非替代 |
-| 视觉模式用系统 OCR 而非下载模型 | 保持零依赖、零模型体积；中文识别组件随 Windows 语言包提供 |
+| 新增视觉兜底通道（截图 + 中文 OCR） | Python 版只走 UIA；微信 4.x 空树时原版直接失效，视觉通道是能力补充而非替代 |
+| 视觉模式优先用微信 4.x 自带 OCR，回退系统 OCR | 保持零依赖、零模型下载；微信 OCR 复用本机已安装的 WeChatOcr 插件与模型，系统 OCR 仅在微信 OCR 不可用时启用 |
 
 ## 4. 未移植内容
 
@@ -192,7 +196,7 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如「输」→「蝓�
 6. `send` 发图片与文件各一次，确认 `%TEMP%\wechat_image_cache` 有缓存、微信侧收到的是可预览的图片。
 7. `serve` 起服务，用 curl 打 `/health`、`/status`、`POST /`，比对状态码与响应体（尤其是 401 的 `无效的 token`）。
 8. 故意把 `--to` 写成一个不存在的名字：应当得到 `CONTACT_NOT_FOUND` 而不是发错人。
-9. `wechat-automation.exe doctor`：确认「视觉兜底」段打印 `OCR 可用，识别语言: zh-Hans-CN` 与微信窗口位置。
-10. `wechat-automation.exe ocr --window --lines`：确认能读到微信界面文字与屏幕坐标（这是视觉模式的排障入口）。
+9. `wechat-automation.exe doctor`：确认「视觉兜底」段打印 OCR 引擎配置、`OCR 可用，识别语言: zh-Hans-CN`、默认放大倍数与微信窗口位置。
+10. `wechat-automation.exe ocr --window --lines`：确认能读到微信界面文字与屏幕坐标（这是视觉模式的排障入口）；再跑一次 `ocr --window --engine system --lines` 对比系统 OCR 结果。
 11. `send --visual --to 文件传输助手 --content 视觉模式测试 --json`：确认日志依次出现「视觉搜索命中」「聊天标题核验通过」「输入框内容核验通过」与 `{"code":"OK","success":true}`。
 12. 视觉模式下故意把前台切走（Alt+Tab）：应当得到 `WINDOW_NOT_FOREGROUND` 而不是发到别的窗口。

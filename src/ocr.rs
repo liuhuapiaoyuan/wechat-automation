@@ -1,4 +1,4 @@
-//! Chinese OCR through the built-in Windows.Media.Ocr engine.
+//! Chinese OCR: WeChat 4.x's bundled wxocr engine first, Windows.Media.Ocr as fallback.
 //!
 //! Windows 10/11 already ship a Chinese OCR recognizer, so the rule of no
 //! external crates can be kept without bundling any model: the recognizer is
@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::capture::{Image, MAX_OCR_DIMENSION};
@@ -34,6 +35,67 @@ const BUFFER_ACCESS_READ_WRITE: i32 = 1;
 pub const OCR_LANGUAGE_TAG: &str = "zh-Hans-CN";
 /// How long to wait for RecognizeAsync before giving up.
 const RECOGNIZE_TIMEOUT_MS: u128 = 20_000;
+
+/// Which recognizer to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// WeChat's bundled OCR first, Windows.Media.Ocr as the fallback.
+    Auto,
+    /// Only WeChat's bundled OCR (wxocr.dll driven over mojo IPC).
+    WeChat,
+    /// Only Windows.Media.Ocr (the Windows 10/11 built-in engine).
+    System,
+}
+
+impl Engine {
+    /// Parses the config / command line spelling of an engine name.
+    pub fn parse(text: &str) -> Option<Engine> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Some(Engine::Auto),
+            "wechat" | "wx" | "wxocr" | "wechat-ocr" => Some(Engine::WeChat),
+            "system" | "windows" | "winrt" | "windows-ocr" => Some(Engine::System),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Engine::Auto => "auto",
+            Engine::WeChat => "wechat",
+            Engine::System => "system",
+        }
+    }
+
+    pub fn display(&self) -> &'static str {
+        match self {
+            Engine::Auto => "自动（微信优先，失败回退系统）",
+            Engine::WeChat => "微信内置 OCR",
+            Engine::System => "Windows 系统 OCR",
+        }
+    }
+}
+
+static ENGINE_CHOICE: AtomicU8 = AtomicU8::new(0);
+/// Set once WeChat's engine failed in this process, so auto mode does not pay
+/// the launch timeout for every message.
+static WECHAT_DISABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_engine_choice(engine: Engine) {
+    let code = match engine {
+        Engine::Auto => 0,
+        Engine::WeChat => 1,
+        Engine::System => 2,
+    };
+    ENGINE_CHOICE.store(code, Ordering::SeqCst);
+}
+
+pub fn engine_choice() -> Engine {
+    match ENGINE_CHOICE.load(Ordering::SeqCst) {
+        1 => Engine::WeChat,
+        2 => Engine::System,
+        _ => Engine::Auto,
+    }
+}
 
 /// Reinterprets a vtable entry as the given COM method signature.
 macro_rules! method {
@@ -595,8 +657,8 @@ fn try_create_from_language(statics: &Obj, tag: &str) -> Result<Option<Obj>, Str
     }
 }
 
-/// Recognizes text in raw BGRA8 pixels (top-down, stride = width * 4).
-pub fn recognize_bgra(width: u32, height: u32, pixels: &[u8]) -> Result<OcrText, String> {
+/// Recognizes text with the Windows built-in engine only.
+pub fn recognize_bgra_system(width: u32, height: u32, pixels: &[u8]) -> Result<OcrText, String> {
     if width == 0 || height == 0 {
         return Err("OCR 输入图片尺寸不能为 0".to_string());
     }
@@ -625,6 +687,29 @@ pub fn recognize_bgra(width: u32, height: u32, pixels: &[u8]) -> Result<OcrText,
     let operation = Obj::from_raw(operation_ptr);
     let result = wait_for_result(&operation)?;
     read_result(&result)
+}
+
+/// Recognizes text with the engine selected by set_engine_choice.
+pub fn recognize_bgra(width: u32, height: u32, pixels: &[u8]) -> Result<OcrText, String> {
+    match engine_choice() {
+        Engine::System => return recognize_bgra_system(width, height, pixels),
+        Engine::WeChat => return crate::wxocr::recognize_bgra(width, height, pixels),
+        Engine::Auto => {}
+    }
+    if !WECHAT_DISABLED.load(Ordering::SeqCst) {
+        match crate::wxocr::recognize_bgra(width, height, pixels) {
+            Ok(text) => return Ok(text),
+            Err(error) => {
+                WECHAT_DISABLED.store(true, Ordering::SeqCst);
+                crate::log_debug!(
+                    "ocr",
+                    "微信内置 OCR 不可用，本次进程回退到系统 OCR: {}（可加 --engine wechat 强制排查）",
+                    error
+                );
+            }
+        }
+    }
+    recognize_bgra_system(width, height, pixels)
 }
 
 /// Recognizes text in a captured image.

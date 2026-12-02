@@ -165,7 +165,7 @@ impl Config {
         self.get(key).and_then(|v| v.as_f64()).unwrap_or(default)
     }
 
-    /// 是否使用「截图 + 系统 OCR」的视觉兜底模式发送（微信 4.x 的 UIA 树不可用时）。
+    /// 是否使用「截图 + 中文 OCR（微信内置优先）」的视觉兜底模式发送（微信 4.x 的 UIA 树不可用时）。
     pub fn visual(&self) -> bool {
         self.bool_or("visual", false)
     }
@@ -173,6 +173,11 @@ impl Config {
     /// 视觉模式下的截图放大倍数，默认 4.0（OCR 对小字号中文更稳）。
     pub fn ocr_scale(&self) -> f64 {
         self.f64_or("ocr_scale", 4.0)
+    }
+
+    /// OCR 引擎：auto（默认，微信内置 OCR 优先，失败回退系统）/ wechat / system。
+    pub fn ocr_engine(&self) -> String {
+        self.str_or("ocr_engine", "auto")
     }
 
     pub fn opt_i64(&self, key: &str) -> Option<i64> {

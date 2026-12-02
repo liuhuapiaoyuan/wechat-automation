@@ -36,7 +36,7 @@ fn usage() -> &'static str {
   --content <内容>     消息内容、图片URL或本地文件路径（必填）\n\
   --action <类型>      sendtext(默认)、sendpic 或 sendfile\n\
   --json               以 JSON 格式输出结果，便于 Agent 稳定解析\n\
-  --visual             跳过 UI Automation，用截图 + 系统 OCR 的视觉模式发送\n\
+  --visual             跳过 UI Automation，用截图 + OCR（微信内置优先）的视觉模式发送\n\
   --api                强制使用 API 模式（需先启动 serve 服务）\n\
   --no-api             强制使用 CLI 模式（跳过 API 自动检测）\n\
   --lock-mouse         发送时临时锁定鼠标，防止误触\n\
@@ -265,7 +265,7 @@ fn send_via_api(host: &str, port: u16, token: &str, options: &Options) -> Result
     Ok(value)
 }
 
-/// 视觉兜底模式：不用 UI Automation，改用截图 + 系统中文 OCR 定位会话与核验内容。
+/// 视觉兜底模式：不用 UI Automation，改用截图 + 中文 OCR（微信内置优先）定位会话与核验内容。
 fn run_visual(options: &Options) -> i32 {
     // 两个开关都没给时保留 config.json 里的 lock_mouse_during_send 取值。
     let lock_mouse = if options.lock_mouse {

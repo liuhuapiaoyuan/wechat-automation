@@ -1,4 +1,4 @@
-//! 视觉兜底模式（OCR）：截图 + Windows.Media.Ocr + 键鼠操作。
+//! 视觉兜底模式（OCR）：截图 + 中文 OCR（微信内置优先）+ 键鼠操作。
 //!
 //! Python 原版依赖 UI Automation 控制微信，但微信 4.1+ 对「从未开启过
 //! 无障碍模式」的账号不再暴露 UI 树（整个窗口只有 2 个 Pane），此时
@@ -6,7 +6,8 @@
 //! 纯视觉的兜底链路：
 //!
 //! 1. 用 capture 截取微信窗口（可裁剪 + 放大）；
-//! 2. 用系统自带的 Windows.Media.Ocr（中文 zh-Hans-CN）识别文字；
+//! 2. 优先用微信 4.x 自带的 OCR（wxocr，原图识别），不可用时回退系统
+//!    Windows.Media.Ocr（中文 zh-Hans-CN）；
 //! 3. 在搜索结果里找「与目标完全一致」的那一行，点击它；
 //! 4. 用 OCR 复核聊天标题，确认无误后才粘贴内容并回车。
 //!
@@ -29,8 +30,8 @@ use crate::win::{self, HWND, RECT};
 
 const TARGET: &str = "visual";
 
-/// 默认把截图放大 4 倍再交给 OCR（实测 1080p 窗口下中文识别率从
-/// 「微启 / 测」提升到完全正确）。
+/// 系统 OCR 默认把截图放大 4 倍（实测 1080p 窗口下中文识别率从
+/// 「微启 / 测」提升到完全正确）；微信内置 OCR 用自己的 1x 默认值。
 pub const DEFAULT_SCALE: f64 = 4.0;
 
 /// 允许的缩放范围（上限同时受 capture::MAX_OCR_DIMENSION 约束）。
@@ -104,7 +105,9 @@ pub struct Visual {
 
 impl Visual {
     pub fn attach(scale: f64, lock_mouse: bool) -> Result<Visual, String> {
-        win::attach_to_default_desktop();
+        // 不要在这里调用 attach_to_default_desktop：把线程切到 "default" 桌面句柄后，
+        // mmmojo 的 InitializeMMMojo（微信内置 OCR）会以 0x80000003 直接终止进程。
+        // 视觉模式只做截图和 SendInput，本来也不需要桌面句柄。
         let hwnd = win::find_wechat_window().ok_or_else(|| WINDOW_NOT_FOUND_MESSAGE.to_string())?;
         // 微信 4.x 允许把主窗口最小化到托盘：此时窗口句柄仍然存在但是隐藏的，
         // 必须先 ShowWindow 再抢前台，否则后面所有按键都会打到别的窗口上。
@@ -152,11 +155,18 @@ impl Visual {
 
     pub fn from_config() -> Result<Visual, String> {
         let (scale, lock_mouse) = match crate::config::load() {
-            Ok(config) => (
-                config.f64_or("ocr_scale", DEFAULT_SCALE),
-                config.bool_or("lock_mouse_during_send", false),
-            ),
-            Err(_) => (DEFAULT_SCALE, false),
+            Ok(config) => {
+                let engine = engine_from_config(&config);
+                ocr::set_engine_choice(engine);
+                // 微信 OCR 在 1x 下就能稳定识别中文字（放大反而更慢），
+                // 系统 OCR 需要 4x 放大才够清楚；显式配置 ocr_scale 时以配置为准。
+                let scale = match config.get("ocr_scale").and_then(|value| value.as_f64()) {
+                    Some(value) => value,
+                    None => default_scale_for(engine),
+                };
+                (scale, config.bool_or("lock_mouse_during_send", false))
+            }
+            Err(_) => (default_scale_for(ocr::engine_choice()), false),
         };
         Visual::attach(scale, lock_mouse)
     }
@@ -606,7 +616,21 @@ pub fn describe_status() -> String {
         Ok(value) => format!("可用（{}）", value),
         Err(error) => format!("不可用（{}）", error),
     };
-    format!("OCR: {}\n视觉窗口: {}", summary, window)
+    let configured = crate::config::load()
+        .map(|config| config.ocr_engine())
+        .unwrap_or_else(|_| "auto".to_string());
+    let engine = format!(
+        "{}（配置 ocr_engine={}）",
+        ocr::engine_choice().display(),
+        configured
+    );
+    format!(
+        "OCR: {}\nOCR 引擎: {}\n{}\n视觉窗口: {}",
+        summary,
+        engine,
+        crate::wxocr::describe(),
+        window
+    )
 }
 
 /// 一步失败（短错误码 + 中文说明）。
@@ -668,6 +692,21 @@ fn click_and_restore(x: i32, y: i32, wait_secs: f64) {
     win::click_at(x, y, wait_secs);
     if let Some((ox, oy)) = original {
         win::set_cursor_pos(ox, oy);
+    }
+}
+
+/// 未显式配置 ocr_scale 时的默认放大倍数：微信 OCR 用原图，系统 OCR 放大 4 倍。
+fn default_scale_for(engine: ocr::Engine) -> f64 {
+    match engine {
+        ocr::Engine::WeChat => 1.0,
+        ocr::Engine::System => DEFAULT_SCALE,
+        ocr::Engine::Auto => {
+            if crate::wxocr::available() {
+                1.0
+            } else {
+                DEFAULT_SCALE
+            }
+        }
     }
 }
 
@@ -822,9 +861,10 @@ pub fn run_ocr_cli(args: &[String]) -> i32 {
     let mut use_window = true;
     let mut image_path: Option<String> = None;
     let mut region: Option<(u32, u32, u32, u32)> = None;
-    let mut scale = DEFAULT_SCALE;
+    let mut scale_arg: Option<f64> = None;
     let mut json_output = false;
     let mut show_words = false;
+    let mut engine_arg: Option<String> = None;
 
     let mut index = 0usize;
     while index < args.len() {
@@ -866,9 +906,22 @@ pub fn run_ocr_cli(args: &[String]) -> i32 {
             "--scale" => {
                 index += 1;
                 match args.get(index).and_then(|value| value.parse::<f64>().ok()) {
-                    Some(value) if value.is_finite() && value > 0.0 => scale = value,
+                    Some(value) if value.is_finite() && value > 0.0 => scale_arg = Some(value),
                     _ => {
                         eprintln!("--scale 需要一个正数");
+                        return 2;
+                    }
+                }
+                index += 1;
+            }
+            "--engine" => {
+                index += 1;
+                match args.get(index) {
+                    Some(value) if ocr::Engine::parse(value).is_some() => {
+                        engine_arg = Some(value.clone());
+                    }
+                    _ => {
+                        eprintln!("--engine 需要 auto|wechat|system");
                         return 2;
                     }
                 }
@@ -890,7 +943,23 @@ pub fn run_ocr_cli(args: &[String]) -> i32 {
         }
     }
 
-    let scale = normalize_scale(scale);
+    let configured = crate::config::load()
+        .ok()
+        .and_then(|config| ocr::Engine::parse(&config.ocr_engine()))
+        .unwrap_or(ocr::Engine::Auto);
+    let engine = match engine_arg.as_deref() {
+        Some(raw) => match ocr::Engine::parse(raw) {
+            Some(value) => value,
+            None => {
+                eprintln!("--engine 需要 auto|wechat|system");
+                return 2;
+            }
+        },
+        None => configured,
+    };
+    ocr::set_engine_choice(engine);
+
+    let scale = normalize_scale(scale_arg.unwrap_or_else(|| default_scale_for(engine)));
     let mut origin_x = 0i32;
     let mut origin_y = 0i32;
     let mut window_info: Option<(HWND, RECT)> = None;
@@ -988,6 +1057,7 @@ pub fn run_ocr_cli(args: &[String]) -> i32 {
         let mut fields: Vec<(&str, Json)> = vec![
             ("success", Json::Bool(true)),
             ("source", Json::str_of(source)),
+            ("engine", Json::str_of(engine.as_str())),
             ("scale", Json::Float(scale)),
             ("width", Json::Int(scaled.width as i64)),
             ("height", Json::Int(scaled.height as i64)),
@@ -1031,6 +1101,7 @@ pub fn run_ocr_cli(args: &[String]) -> i32 {
         (None, Some(path)) => println!("来源: 图片 {} 放大={}x", path, scale),
         (None, None) => println!("来源: 未知 放大={}x", scale),
     }
+    println!("引擎: {}", engine.display());
     if text.lines.is_empty() {
         println!("(未识别到任何文字)");
         return 0;
@@ -1135,14 +1206,16 @@ fn clamp_region(region: (u32, u32, u32, u32), rect: RECT) -> (u32, u32, u32, u32
 fn print_ocr_help() {
     println!("用法: wechat-automation ocr [选项]");
     println!();
-    println!("对微信窗口或图片执行系统 OCR（Windows.Media.Ocr，中文 zh-Hans-CN），");
-    println!("输出每行文字及其屏幕坐标，供视觉模式调参与排障。");
+    println!("对微信窗口或图片执行 OCR，输出每行文字及其屏幕坐标，供视觉模式调参与排障。");
+    println!("引擎：wechat = 微信自带的 OCR（微信 4.x 的 wxocr 组件，精度更高）；");
+    println!("      system = Windows 系统自带的 Windows.Media.Ocr；auto = 微信优先，失败回退系统。");
     println!();
     println!("选项:");
     println!("  --window             识别微信窗口（默认）");
     println!("  --image <路径>       识别指定图片文件");
     println!("  --region x,y,w,h     只识别指定区域（窗口模式为窗口内像素，图片模式为图片像素）");
-    println!("  --scale <倍数>       OCR 前放大倍数（默认 4.0，范围 1-6）");
+    println!("  --scale <倍数>       OCR 前放大倍数（默认：微信 OCR 1.0、系统 OCR 4.0，范围 1-6）");
+    println!("  --engine <引擎>      auto（默认，微信优先）/ wechat / system");
     println!("  --lines              同时输出每个词的坐标");
     println!("  --json               以 JSON 输出");
     println!("  -h, --help           显示本帮助");
@@ -1151,6 +1224,18 @@ fn print_ocr_help() {
     println!("  wechat-automation ocr --window");
     println!("  wechat-automation ocr --window --region 0,0,360,900 --scale 4 --json");
     println!("  wechat-automation ocr --image shot.png --scale 3 --lines");
+    println!("  wechat-automation ocr --window --engine wechat --lines");
+}
+
+fn engine_from_config(config: &crate::config::Config) -> ocr::Engine {
+    let raw = config.ocr_engine();
+    match ocr::Engine::parse(&raw) {
+        Some(engine) => engine,
+        None => {
+            crate::log_warn!(TARGET, "ocr_engine 配置无效: {}，将使用 auto", raw);
+            ocr::Engine::Auto
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1194,6 +1279,12 @@ mod tests {
         assert_eq!(clamp_region((0, 0, 400, 400), rect), (0, 0, 400, 400));
         assert_eq!(clamp_region((350, 350, 200, 200), rect), (350, 350, 50, 50));
         assert_eq!(clamp_region((900, 900, 10, 10), rect), (399, 399, 1, 1));
+    }
+
+    #[test]
+    fn default_scale_follows_engine() {
+        assert_eq!(default_scale_for(ocr::Engine::WeChat), 1.0);
+        assert_eq!(default_scale_for(ocr::Engine::System), DEFAULT_SCALE);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! Used by the doctor subcommand to check that the UI Automation plumbing
 //! works on the current machine without touching the WeChat session.
 
+use crate::config;
 use crate::uia::{Element, Spec};
 use crate::uia_gen;
 use crate::win;
@@ -102,11 +103,17 @@ pub fn run(args: &[String]) -> i32 {
     println!("进程号: {}", std::process::id());
     println!("鼠标位置: {:?}", win::get_cursor_pos());
 
-    println!("== 视觉兜底（截图 + 系统 OCR） ==");
+    println!("== 视觉兜底（截图 + OCR） ==");
     match crate::ocr::recognizer_summary() {
-        Ok(summary) => println!("OCR 可用，识别语言: {}", summary),
-        Err(error) => println!("OCR 不可用: {}", error),
+        Ok(summary) => println!("系统 OCR（回退引擎）可用，识别语言: {}", summary),
+        Err(error) => println!("系统 OCR（回退引擎）不可用: {}", error),
     }
+    println!("{}", crate::wxocr::describe());
+    let configured = config::load()
+        .map(|settings| settings.ocr_engine())
+        .unwrap_or_else(|_| "auto".to_string());
+    println!("OCR 引擎配置: {}（auto = 微信优先，失败回退系统）", configured);
+    println!("OCR 默认放大: 微信引擎 1x / 系统引擎 4x（可用 config.json 的 ocr_scale 覆盖）");
     match win::find_wechat_window() {
         Some(hwnd) => {
             println!(
