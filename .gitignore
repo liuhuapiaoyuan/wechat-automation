@@ -1,0 +1,23 @@
+# Rust 构建产物
+/target
+
+# 本地配置与日志（含 token，不要提交）
+config.json
+*.log
+
+# 参考材料：Python 原版克隆与 Windows SDK 头文件（不参与构建）
+.tmp/
+.refs/
+.zvec-grep/
+
+# IDE / 编辑器
+.vscode/
+.idea/
+.vs/
+*.iml
+*.swp
+*.swo
+
+# 系统垃圾文件
+Thumbs.db
+desktop.ini

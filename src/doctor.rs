@@ -1,0 +1,262 @@
+//! Read only environment / compatibility diagnostics.
+//!
+//! Used by the doctor subcommand to check that the UI Automation plumbing
+//! works on the current machine without touching the WeChat session.
+
+use crate::uia::{Element, Spec};
+use crate::uia_gen;
+use crate::win;
+
+pub fn control_type_name(id: i32) -> String {
+    let name = match id {
+        uia_gen::UIA_BUTTONCONTROLTYPEID => "ButtonControl",
+        uia_gen::UIA_EDITCONTROLTYPEID => "EditControl",
+        uia_gen::UIA_LISTCONTROLTYPEID => "ListControl",
+        uia_gen::UIA_TEXTCONTROLTYPEID => "TextControl",
+        uia_gen::UIA_GROUPCONTROLTYPEID => "GroupControl",
+        uia_gen::UIA_WINDOWCONTROLTYPEID => "WindowControl",
+        uia_gen::UIA_PANECONTROLTYPEID => "PaneControl",
+        50001 => "CalendarControl",
+        50002 => "CheckBoxControl",
+        50003 => "ComboBoxControl",
+        50005 => "HyperlinkControl",
+        50006 => "ImageControl",
+        50007 => "ListItemControl",
+        50009 => "MenuControl",
+        50010 => "MenuBarControl",
+        50011 => "MenuItemControl",
+        50012 => "ProgressBarControl",
+        50013 => "RadioButtonControl",
+        50014 => "ScrollBarControl",
+        50015 => "SliderControl",
+        50016 => "SpinnerControl",
+        50017 => "StatusBarControl",
+        50018 => "TabControl",
+        50019 => "TabItemControl",
+        50021 => "ToolBarControl",
+        50022 => "ToolTipControl",
+        50023 => "TreeControl",
+        50024 => "TreeItemControl",
+        50025 => "CustomControl",
+        50027 => "DocumentControl",
+        50028 => "SplitButtonControl",
+        50029 => "DataGridControl",
+        50030 => "DataItemControl",
+        50031 => "HeaderControl",
+        50034 => "HeaderItemControl",
+        50035 => "TableControl",
+        50036 => "TitleBarControl",
+        50037 => "SeparatorControl",
+        _ => return format!("Control({})", id),
+    };
+    name.to_string()
+}
+
+fn describe(element: &Element, indent: &str) -> String {
+    format!(
+        "{}{} class={:?} id={:?} name={:?} pid={}",
+        indent,
+        control_type_name(element.control_type()),
+        element.class_name(),
+        element.automation_id(),
+        element.name(),
+        element.process_id()
+    )
+}
+
+fn dump(element: &Element, depth: u32, max_depth: u32, budget: &mut i64) {
+    if depth >= max_depth || *budget <= 0 {
+        return;
+    }
+    let children = element.children();
+    for child in children {
+        if *budget <= 0 {
+            return;
+        }
+        *budget -= 1;
+        let indent = "  ".repeat(depth as usize);
+        let mut line = describe(&child, &indent);
+        if let Some(rect) = child.bounding_rect() {
+            if rect.width() > 0 && rect.height() > 0 && depth <= 2 {
+                line.push_str(&format!(" rect=({},{},{},{})", rect.left, rect.top, rect.right, rect.bottom));
+            }
+        }
+        println!("{}", line);
+        dump(&child, depth + 1, max_depth, budget);
+    }
+}
+
+pub fn run(args: &[String]) -> i32 {
+    win::set_console_utf8();
+    win::enable_dpi_awareness();
+    win::attach_to_default_desktop();
+
+    let mode = args.first().cloned().unwrap_or_default();
+
+    println!("== 环境 ==");
+    let (width, height) = win::screen_size();
+    println!("屏幕分辨率: {}x{}", width, height);
+    println!("进程号: {}", std::process::id());
+    println!("鼠标位置: {:?}", win::get_cursor_pos());
+
+    println!("== UI Automation ==");
+    let root = match Element::root() {
+        Ok(value) => value,
+        Err(err) => {
+            println!("初始化失败: {}", err);
+            return 1;
+        }
+    };
+    println!("根元素: {}", describe(&root, ""));
+
+    if mode == "counts" || mode == "win" {
+        let mut depth: u32 = 4;
+        let mut budget: i64 = 200;
+        let mut needle = String::new();
+        if mode == "win" {
+            needle = args.get(1).cloned().unwrap_or_default();
+            if let Some(value) = args.get(2) {
+                depth = value.parse().unwrap_or(4);
+            }
+            if let Some(value) = args.get(3) {
+                budget = value.parse().unwrap_or(200);
+            }
+        }
+        for window in root.children() {
+            let name = window.name();
+            let class = window.class_name();
+            let count = window.descendant_count_native();
+            if mode == "counts" {
+                println!(
+                    "{} 后代={} pid={} class={:?} name={:?}",
+                    control_type_name(window.control_type()),
+                    count,
+                    window.process_id(),
+                    class,
+                    name
+                );
+            } else if name.contains(&needle) || class.contains(&needle) {
+                println!("目标窗口: {}", describe(&window, ""));
+                println!("原生后代数量: {}", count);
+                dump(&window, 0, depth, &mut budget);
+            }
+        }
+        return 0;
+    }
+
+    if mode == "wx" || mode == "tree" || mode == "windows" {
+        let mut depth: u32 = 3;
+        let mut budget: i64 = 400;
+        if mode == "wx" {
+            depth = 6;
+            budget = 800;
+            if let Some(value) = args.get(1) {
+                depth = value.parse().unwrap_or(6);
+            }
+            if let Some(value) = args.get(2) {
+                budget = value.parse().unwrap_or(800);
+            }
+        } else if mode == "tree" {
+            if let Some(value) = args.get(1) {
+                depth = value.parse().unwrap_or(3);
+            }
+            if let Some(value) = args.get(2) {
+                budget = value.parse().unwrap_or(400);
+            }
+        } else {
+            depth = 1;
+        }
+        println!("== 窗口结构 (深度 {} / 上限 {}) ==", depth, budget);
+        let started = win::tick_ms();
+        if mode == "wx" {
+            match find_main_window() {
+                Some(element) => {
+                    println!("微信主窗口: {}", describe(&element, ""));
+                    println!(
+                        "原生后代数量 (FindAll Descendants + TrueCondition): {}",
+                        element.descendant_count_native()
+                    );
+                    println!("DFS 子节点数量: {}", element.children().len());
+                    dump(&element, 0, depth, &mut budget);
+                }
+                None => println!("未找到微信主窗口"),
+            }
+        } else {
+            dump(&root, 0, depth, &mut budget);
+        }
+        println!("耗时: {} ms", win::tick_ms() - started);
+        return 0;
+    }
+
+    let mut code = 1;
+    let window = find_main_window();
+    match &window {
+        Some(element) => {
+            code = 0;
+            let handle = element.native_window_handle();
+            println!("微信主窗口: {}", describe(element, ""));
+            println!("窗口句柄: 0x{:X} ({})", handle, handle);
+            match element.bounding_rect() {
+                Some(rect) => println!(
+                    "窗口位置: ({}, {})-({}, {}) {}x{}",
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.bottom,
+                    rect.width(),
+                    rect.height()
+                ),
+                None => println!("窗口位置: <不可用>"),
+            }
+            println!("顶层窗口: {}", element.is_top_level());
+            println!("窗口已激活: {}", element.set_active());
+            println!("前台窗口句柄: 0x{:X}", win::foreground_window());
+        }
+        None => {
+            println!("未找到微信主窗口 (mmui::MainWindow / WeChatMainWndForPC / 微信)");
+        }
+    }
+
+    if let Some(element) = &window {
+        println!("== 聊天输入框 ==");
+        let spec = Spec::new()
+            .automation_id("chat_input_field")
+            .class_name("mmui::ChatInputField");
+        match element.find_first(&spec, 25) {
+            Some(input) => {
+                println!("找到输入框: {}", describe(&input, ""));
+                println!("输入框位置: {:?}", input.bounding_rect());
+            }
+            None => println!("未找到 AutomationId=chat_input_field 的输入框"),
+        }
+        println!("== 会话列表项 ==");
+        let sessions = element.find_all(&Spec::new().class_name("mmui::ChatSessionCell"), 25);
+        println!("会话列表项数量: {}", sessions.len());
+        for item in sessions.iter().take(10) {
+            println!("{}", describe(item, "  "));
+        }
+        println!("== 窗口结构 ==");
+        let mut budget: i64 = 120;
+        dump(element, 0, 3, &mut budget);
+        if budget <= 0 {
+            println!("(输出已达到 120 个节点的上限)");
+        }
+    }
+
+    code
+}
+
+/// The same window lookup the Python controller performs.
+pub fn find_main_window() -> Option<Element> {
+    let root = Element::root().ok()?;
+    let spec = Spec::new().class_name("mmui::MainWindow");
+    if let Some(found) = root.find_first(&spec, 1) {
+        return Some(found);
+    }
+    let spec = Spec::new().class_name("WeChatMainWndForPC");
+    if let Some(found) = root.find_first(&spec, 1) {
+        return Some(found);
+    }
+    let spec = Spec::new().name("微信");
+    root.find_first(&spec, 1)
+}

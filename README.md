@@ -1,0 +1,387 @@
+# wechat-automation（Rust 重写版）
+
+微信 PC 端（Windows）发消息自动化服务：HTTP API + 命令行发送 + 离线守护 + UI Automation 驱动。
+
+本项目是 [LAVARONG/wechat-automation-api](https://github.com/LAVARONG/wechat-automation-api) 的**零依赖 Rust 重写**。接口、结果码、重试节奏和中文提示都按 Python 原版一比一实现，换的是底层实现：不再需要 Python 运行时，也不需要任何第三方 crate。
+
+## 特性
+
+- **单文件可执行**：`target\release\wechat-automation.exe`，拷到目标机器就能跑，不需要 Python、不需要 .NET。
+- **一条命令跑起来**：`run.bat`（自动 `cargo build --release --offline` 后启动 `serve`）或 `cargo run --release -- serve`。首次启动自动生成 `config.json` 并打印随机 token，不需要手工复制模板。
+- **一个二进制五种用法**：`serve`（HTTP 服务）、`send`（命令行发送）、`monitor`（离线守护）、`doctor`（环境诊断）、`init`（生成配置）。
+- **后台队列按序发送**：文本 / 图片 / 文件，两条消息之间留 `message_interval` 秒。连续发给同一个人时沿用“上一个会话还在，就跳过重新搜索”的策略，响应很快。
+- **防串群三重核验**：聊天输入框 Name、聊天区顶部标题、会话列表项选中态，任一命中才算进入正确会话；发送前再核验一次，不一致直接终止。
+- **没有构建脚本**：无 `build.rs`、无 vendored C、无需联网，`cargo build --offline` 可用。
+
+## 零依赖说明
+
+`Cargo.toml` 的 `[dependencies]` 是空的，整个 crate 只用 `std`，其余全部手写：
+
+| 能力 | 实现位置 | 说明 |
+| --- | --- | --- |
+| Win32 调用 | `src/win.rs` | 手写 `extern "system"` 声明，链接 user32 / kernel32 / ole32 / oleaut32 / ws2_32 / winhttp / gdiplus |
+| UI Automation | `src/uia.rs`、`src/uia_gen.rs` | 手写 COM vtable 绑定 `IUIAutomation`（按 `UIAutomationClient.h` 生成常量与接口布局） |
+| JSON | `src/json.rs` | 手写解析与序列化（键名排序、`, ` / `: ` 分隔，与 `json.dumps` 默认格式一致） |
+| HTTP 服务端 | `src/http_server.rs` | Winsock TCP，一连接一线程，支持 `Content-Length` 与 chunked 请求体 |
+| HTTP 客户端 | `src/http_client.rs` | WinHTTP，用于下载图片和 WPush 通知 |
+| 图片 | `src/image.rs` | GDI+ 解码 / 编码，统一转 PNG |
+| 剪贴板 | `src/clipboard.rs` | `CF_UNICODETEXT` / `CF_DIB` / `CF_HDROP` |
+| 键鼠 | `src/keys.rs` | SendKeys 记号解释器 + `SendInput`（普通字符用 `KEYEVENTF_UNICODE`） |
+| MD5 | `src/md5.rs` | 图片缓存文件名 |
+
+## 环境要求
+
+- Windows 10 / 11 x64
+- Rust 1.70+（用 rustup 安装即可，不需要额外组件）
+- 微信 PC 客户端 4.x（3.x 有回退路径，见下文）
+- 已登录的微信桌面客户端（发送动作发生在真实客户端上）
+
+## 构建
+
+```bat
+cargo build --release
+```
+
+产物：`target\release\wechat-automation.exe`。
+
+开发时也可以直接 `cargo run --release -- serve`（默认子命令就是 `serve`，会先自动生成配置）。首次在目标机器上部署，建议先跑一次 `doctor` 确认本机 UI Automation 正常。
+
+## 一条命令启动
+
+```bat
+run.bat
+```
+
+或等价地：
+
+```bat
+cargo run --release -- serve
+```
+
+两种方式都是：构建（如需要）→ 检查 `config.json`（缺失时自动生成并打印 token）→ 启动 HTTP 服务。不想用批处理脚本、也不想带 `cargo` 时，直接运行已构建的 `target\release\wechat-automation.exe` 即可，它同样会自动生成配置。
+
+## 快速开始
+
+```bat
+:: 一条命令：构建 + 生成配置（首次）+ 启动
+run.bat
+
+:: 或者手动控制：先生成配置，再启动
+target\release\wechat-automation.exe init
+target\release\wechat-automation.exe serve
+```
+
+`init` 会写入随机 32 位十六进制 token 并打印出来；服务启动时如果发现没有配置文件，也会自动做同样的事。
+
+另开一个窗口验证：
+
+```bat
+curl http://127.0.0.1:8808/health
+curl -X POST http://127.0.0.1:8808/ -H "Content-Type: application/json" -d @payload.json
+```
+
+`payload.json` 内容见下面的 [HTTP API](#http-api) 一节。也可以在仓库根目录双击 `run.bat`：它会设置 UTF-8 代码页，缺少 release 产物时自动构建，然后以 `serve` 启动。
+
+## 运行
+
+### serve：HTTP API 服务（默认子命令）
+
+```bat
+wechat-automation.exe
+wechat-automation.exe serve
+```
+
+监听 `config.json` 里的 `host` / `port`（默认 `127.0.0.1:8808`）。请求进来后消息只入队，由后台线程逐条发送，间隔 `message_interval` 秒。若 `monitor_interval > 0`，`serve` 会以 `monitor` 子命令拉起自身作为守护进程，不需要另外开窗口。
+
+### init：生成配置
+
+```bat
+wechat-automation.exe init                 :: 生成 config.json（随机 token）
+wechat-automation.exe init --port 9000     :: 指定端口
+wechat-automation.exe init --force         :: 覆盖已有配置（token 会变）
+wechat-automation.exe init --path D:\cfg\config.json
+```
+
+默认写到“仓库根目录”（当前目录有 `Cargo.toml` / `run.bat` / `config.json.example` 时），否则写到可执行文件目录。已有的配置文件不会被静默覆盖：不加 `--force` 时只打印当前 token 和修改提示。
+
+### send：命令行发送
+
+```bat
+wechat-automation.exe send --to "文件传输助手" --content "hello"
+wechat-automation.exe send --to "文件传输助手" --content "D:\pics\demo.png" --action sendpic
+wechat-automation.exe send --to "文件传输助手" --content "D:\docs\demo.pdf" --action sendfile
+wechat-automation.exe send --to "文件传输助手" --content "hello" --json
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--to` | 必填。联系人或群名称，必须和微信里显示的一致 |
+| `--content` | 必填。文本内容；`sendpic` / `sendfile` 时是本地路径或 URL |
+| `--action` | `sendtext`（默认） / `sendpic` / `sendfile` |
+| `--json` | 以 JSON 输出结果，便于脚本调用：`{"code":"OK","message":"...","success":true}`；失败时 `success=false`，`code` 见[错误代码表](#常见错误代码表) |
+| `--api` / `--no-api` | 强制走 HTTP API / 强制直连 UIA |
+| `--lock-mouse` / `--no-lock-mouse` | 覆盖配置里的 `lock_mouse_during_send` |
+
+不指定 `--api` / `--no-api` 时是自动模式：找到一个带 `token` 的配置文件，且 `GET /health` 在 1 秒内返回 healthy，就把消息 POST 给本地服务入队；否则直接通过 UIA 发送（CLI 直连模式）。
+
+### monitor：离线守护
+
+```bat
+wechat-automation.exe monitor
+```
+
+每 `monitor_interval` 秒检查一次微信窗口是否仍然存在。连续 `monitor_max_retries` 次失败后，向 WPush 推送告警：`POST https://api.wpush.cn/api/v1/send`，请求体使用配置 `wpush` 段的 `apikey` / `title` / `content`。`monitor_interval` 为 `0` 表示不启用。
+
+### doctor：环境诊断（新增子命令）
+
+```bat
+wechat-automation.exe doctor                  :: 环境概览、UIA 根元素、顶层窗口
+wechat-automation.exe doctor windows          :: 顶层窗口列表
+wechat-automation.exe doctor counts           :: 每个顶层窗口的原生后代数量
+wechat-automation.exe doctor wx 6 800         :: 输出微信窗口的 UIA 子树（深度 6 / 节点上限 800）
+wechat-automation.exe doctor win 微信 4 200   :: 按名称或类名子串定位窗口，再输出子树（深度 4 / 上限 200）
+```
+
+`doctor` 只读：不点击、不输入、不改变微信状态，可以随时在出问题的机器上跑。UI 自动化找不到控件时，先看它。
+
+## HTTP API
+
+与 Python Flask 版接口完全一致。请求体是 JSON 对象：
+
+```json
+{
+  "token": "your-token",
+  "action": "sendtext",
+  "to": ["文件传输助手"],
+  "content": "hello"
+}
+```
+
+- `to` 必须是**非空字符串数组**，可以一次写多个人，每个名字单独入队。
+- `action` 取 `sendtext` / `sendpic` / `sendfile`。
+
+### POST /
+
+成功（200）：
+
+```json
+{"message": "消息已加入队列", "queued_count": 1, "queue_size": 1, "success": true}
+```
+
+参数校验失败（400）。错误文案与 Python 版逐字一致，覆盖缺少字段、`to` 不是非空数组、`content` 为空、请求体不是合法 JSON 等情况：
+
+```json
+{"error": "...", "success": false}
+```
+
+token 不匹配（401）：
+
+```json
+{"error": "无效的 token", "success": false}
+```
+
+未预期的服务端异常（500）：
+
+```json
+{"error": "服务器内部错误: ...", "success": false}
+```
+
+### GET /status
+
+```json
+{"queue_size": 0, "status": "running"}
+```
+
+### GET /health
+
+```json
+{"status": "healthy"}
+```
+
+### 调用示例
+
+Git Bash / WSL：
+
+```bash
+curl -s -X POST http://127.0.0.1:8808/ \
+  -H "Content-Type: application/json" \
+  -d '{"token":"your-token","action":"sendtext","to":["文件传输助手"],"content":"hello"}'
+```
+
+Windows PowerShell 5.1（中文必须按 UTF-8 编码发送，否则会乱码）：
+
+```powershell
+$body = @{
+    token   = "your-token"
+    action  = "sendtext"
+    to      = @("文件传输助手")
+    content = "hello"
+} | ConvertTo-Json
+
+Invoke-RestMethod -Uri http://127.0.0.1:8808/ -Method Post `
+  -ContentType "application/json; charset=utf-8" `
+  -Body ([Text.Encoding]::UTF8.GetBytes($body))
+```
+
+cmd.exe 的引号转义很麻烦，建议把请求体存成 `payload.json`，用 `curl -X POST http://127.0.0.1:8808/ -H "Content-Type: application/json" -d @payload.json` 调用。
+
+### 响应约定
+
+- 每个响应都带 `Connection: close`，一次请求一条连接。
+- HTTP 响应体与 Flask 的 `jsonify` 逐字节一致：中文按 Flask 默认行为转义成 `\uXXXX`，键名按字典序排列，分隔符为 `", "` 和 `": "`。
+- `send --json` 的输出对应原版 `skill_cli.py` 的 `ensure_ascii=False`，中文直出 UTF-8，便于 Agent 直接解析。
+- 请求体不是 `application/json` 时返回 500（Flask 3 的 `get_json()` 抛 415，被 `app.py` 的 `except` 捕获转成 500），行为与原版一致。
+
+## 配置说明
+
+把 `config.json.example` 复制为 `config.json`，至少填好 `token`。
+
+| 键 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `token` | string | `""` | HTTP API 鉴权 token，需与请求体里的 `token` 完全一致 |
+| `host` | string | `"127.0.0.1"` | 监听地址；`0.0.0.0` 表示允许其它机器访问（务必配强 token） |
+| `port` | int | `8808` | 监听端口 |
+| `message_interval` | number | `1` | 队列里两条消息之间的间隔（秒） |
+| `lock_mouse_during_send` | bool | `false` | 发送期间锁定鼠标，避免误操作打断点击和粘贴 |
+| `log_level` | string | `"INFO"` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+| `log_file` | string | `"wechat_automation.log"` | 日志文件名；相对路径相对配置文件所在目录，绝对路径原样使用 |
+| `monitor_interval` | number | `0` | 守护检查间隔（秒），`0` 关闭 |
+| `monitor_max_retries` | int | `3` | 连续失败多少次后推送 WPush 告警 |
+| `wpush.apikey` | string | `""` | WPush 的 apikey |
+| `wpush.title` | string | `"微信监控通知"` | 告警标题 |
+| `wpush.content` | string | `"微信可能已掉线。"` | 告警正文 |
+
+未知键会被忽略，缺失键取默认值。
+
+### 配置文件查找顺序
+
+这是与 Python 版的**有意偏差**（原版固定读仓库根目录的 `config.json`）：
+
+1. 环境变量 `WECHAT_AUTOMATION_CONFIG` 指向的文件；
+2. 可执行文件所在目录的 `config.json`；
+3. 从可执行文件目录向上最多三级的父目录，各取一次 `config.json`（覆盖 `target\debug` / `target\release` 运行时找到仓库根配置）；
+4. 最后才是当前工作目录的 `./config.json`。
+
+这样在仓库根目录、`target\debug`、`target\release` 下运行时都能找到同一份配置；可执行文件旁边的配置优先于启动目录里的配置，避免“从一个无关目录启动却读到了别的配置”。日志文件写在**实际加载的那份配置**旁边。
+
+## 目录结构
+
+```text
+wechat-automation/
+├─ Cargo.toml              # [dependencies] 为空
+├─ Cargo.lock
+├─ config.json.example     # 配置模板
+├─ run.bat                 # 一条命令：构建 + 启动
+├─ install.ps1             # 安装：构建 + 生成配置 + 复制 SKILL.md 到技能目录
+├─ SKILL.md                # Agent 技能说明（给 AI 助手看的用法）
+├─ README.md
+├─ docs/
+│  └─ PORTING.md           # Python -> Rust 移植对照
+└─ src/
+   ├─ main.rs              # 子命令分发
+   ├─ app.rs               # HTTP API 应用（对应 scripts/app.py）
+   ├─ queue.rs             # 消息队列 + 后台 worker（对应 scripts/message_queue.py）
+   ├─ cli.rs               # 命令行发送（对应 scripts/skill_cli.py）
+   ├─ monitor.rs           # 离线守护（对应 scripts/monitor.py）
+   ├─ wechat.rs            # 微信控制器：找窗口 / 搜索 / 发送 / 核验（对应 scripts/wechat_controller.py）
+   ├─ uia.rs               # IUIAutomation 手写 COM 封装
+   ├─ uia_gen.rs           # 生成的 COM 常量与 vtable 布局
+   ├─ keys.rs              # SendKeys 记号解释器 + SendInput
+   ├─ clipboard.rs         # 剪贴板读写（文本 / DIB / 文件）
+   ├─ image.rs             # GDI+ 图片解码与编码、下载缓存
+   ├─ http_server.rs       # Winsock HTTP 服务端
+   ├─ http_client.rs       # WinHTTP 客户端
+   ├─ json.rs              # JSON 解析与序列化
+   ├─ config.rs            # 配置加载与查找
+   ├─ bootstrap.rs         # init 子命令 / 首次启动自动生成配置
+   ├─ log.rs               # 日志
+   ├─ md5.rs               # MD5
+   ├─ util.rs              # 时间 / 字符串 / sleep
+   ├─ win.rs               # 全部 Win32 FFI 声明
+   └─ doctor.rs            # 诊断子命令
+```
+
+## 与原 Python 实现的差异
+
+功能语义保持一致，以下是**实现方式**的替换，动机是“零外部 crate、单文件可执行 + 一条命令跑起来”：
+
+1. **出站 HTTPS**：用 WinHTTP（Windows 系统库）替代 `requests`，用于图片下载和 WPush 通知。
+2. **HTTP 服务端**：Winsock TCP 小服务（一连接一线程，支持 `Content-Length` 与 chunked 请求体）替代 Flask，响应统一 `Connection: close`。
+3. **JSON 编码**：手写序列化器保持 Flask `jsonify` 的默认风格——非 ASCII 转义成 `\uXXXX`，键名排序、`", "` / `": "` 分隔一致，所以 HTTP 响应体与原版字节相同。只有 `send --json`（对应 `skill_cli.py` 的 `ensure_ascii=False`）直出 UTF-8 中文。
+4. **图片**：GDI+ 替代 Pillow。下载的图片会校验并重新编码成 PNG，缓存在 `%TEMP%\wechat_image_cache`；剪贴板图片以 `CF_DIB` 写入，不再需要 Pillow。
+5. **UI 自动化**：直接用手写 COM vtable 调 `IUIAutomation`，替代 `uiautomation` 包。遍历（限深先序 DFS、`searchDepth` 语义）、点击路径（`SetCursorPos` + `mouse_event` 绝对坐标）、按键序列（`{Ctrl}f`、`{Ctrl}{Alt}w`、`{Ctrl}a{Back}`、`{Shift}{Enter}`，普通字符走 `SendInput` + `KEYEVENTF_UNICODE`）以及防串群核验（聊天输入框 Name / 顶部标题 / 会话项 `SelectionItemPattern.IsSelected`）全部一比一复刻，包含每一个结果码和中文提示。
+6. **队列**：`threading.Condition` 换成 `Mutex + Condvar`，sticky 联系人的选取顺序不变——上一条消息仍停在同一个会话时，下一条跳过重新搜索。
+7. **守护进程**：不再 fork Python 子进程；`monitor` 是同一二进制的子命令，`serve` 以 `monitor` 参数拉起自身。
+8. **配置初始化**：新增 `init` 子命令；`serve` 首次启动也会自动生成 `config.json`（随机 32 位 token），所以 `run.bat` 一条命令即可跑起来。配置查找顺序调整为“exe 目录优先、启动目录最后”，避免从无关目录启动时读错配置。
+9. **DPI 感知**：启动时设置 Per-Monitor V2 DPI awareness（Python 版由 `uiautomation` 导入时完成），保证高 DPI 下 UIA 矩形与 `SetCursorPos` 坐标系一致，点击不偏移。
+10. **健壮性**：HTTP 服务端有请求行 / 头 / 体上限（8 KiB / 64 KiB / 8 MiB）、30 秒 socket 超时、128 并发连接上限；`monitor` 子进程加入 Job Object，父进程异常退出时一并结束；注册控制台 Ctrl+C 处理，退出前停止队列。
+11. **SendKeys 花括号转义修正**：Python 版把文本里的 `{` / `}` 替换成 `{{` / `}}`（对 `uiautomation.SendKeys` 其实非法），Rust 版改用正确的 `{{}` / `{}}`，含花括号的文本不再报错。
+12. **panic 兜底**：发送 / 搜索 / 下载 / 路径解析入口都用 `catch_unwind` 包住（等价于 Python 的 `try/except`），分别返回 `SEND_TEXT_ERROR` / `SEND_IMAGE_ERROR` / `SEND_FILE_ERROR` / `CONTACT_SEARCH_ERROR` / `SESSION_ACTIVATE_ERROR` / `IMAGE_DOWNLOAD_ERROR` / `LOCAL_FILE_PATH_ERROR`；发送锁在 unwind 时也会解除 `BlockInput`，不会把鼠标锁死。
+
+## 微信版本兼容与 doctor 排错
+
+优先适配 **微信 4.x（Qt 客户端）**，控件特征如下：
+
+| 目标 | 特征 |
+| --- | --- |
+| 主窗口 | ClassName `mmui::MainWindow` |
+| 聊天输入框 | EditControl，AutomationId `chat_input_field`，ClassName `mmui::ChatInputField` |
+| 会话列表项 | `mmui::ChatSessionCell`，AutomationId `session_item_<name>` |
+| 搜索框 | `mmui::XValidatorTextEdit`，Name `搜索` |
+| 搜索浮层 | `mmui::SearchContentPopover`，列表 `search_list` |
+
+微信 3.x 的回退路径：ClassName `WeChatMainWndForPC`、窗口 Name `微信`、聊天输入框 Name `输入`、搜索回车确认。查找顺序与 Python 版一致——先试 `mmui::MainWindow` 和 `WeChatMainWndForPC`，再用窗口 Name `微信` 兜住类名不同的版本。
+
+### 排错顺序
+
+1. `wechat-automation.exe doctor`：能否初始化 UIA、根元素是什么、屏幕分辨率、鼠标位置。
+2. `doctor counts`：看微信窗口的原生后代数量。正常应是几十到几百；只有 1~2 个说明 UIA 树根本没暴露出来，见下面的实测记录。
+3. `doctor wx 6 800`：打印微信窗口的 UIA 子树，对照上表核对 ClassName / AutomationId 是否还匹配。
+4. `doctor win 微信 4 200`：类名全变了、但窗口标题还能认出来时，用它定位并展开子树。
+
+### 已知环境问题（实测记录）
+
+在一台装有 **微信 4.2.0.53** 的机器上，客户端暴露的是**空 UIA 树**：每个顶层微信窗口只报告 2 个后代——一个 1x1 的 Pane `Weixin` 和一个 Pane `MMUIRenderSubWindowHW`；同一台机器上其它应用的 UIA 树有几百个节点。因此那台机器上无法完成端到端发送验证，Python 原版会以完全相同的方式失败（找不到搜索框或联系人）。
+
+应对建议：
+
+- 新机器上手先跑 `doctor counts`，确认微信窗口有正常数量的后代再部署。
+- 精简版 / Ghost 版 Windows 如果没启用 UI 自动化，需要先启动一次 Windows「讲述人」来激活辅助功能（原版的报错文案也是这么提示的）。
+- 升级或降级微信版本后，重跑 `doctor wx` 确认控件特征没变。
+
+## 常见错误代码表
+
+发送结果（`send --json` 输出、队列日志、内部记录）使用下列代码：
+
+| 代码 | 含义 | 常见原因与处理 |
+| --- | --- | --- |
+| `OK` | 成功 | — |
+| `WECHAT_WINDOW_NOT_FOUND` | 找不到微信主窗口 | 微信未启动或未登录；窗口类名变化；系统 UIA 不可用。会先尝试 `Ctrl+Alt+W` 唤醒，再报错 |
+| `SEARCH_BOX_NOT_FOUND` | 找不到搜索框 | 微信 UI 结构变化、窗口未完全加载、UIA 不可用 |
+| `CONTACT_NOT_FOUND` | 搜索结果里没有这个联系人 | 名称与微信显示不一致；联系人不在最近会话；搜索结果未加载 |
+| `TARGET_VERIFY_FAILED` | 搜索后核验目标失败 | 没有完全匹配的会话，出于安全直接放弃，未发送任何内容 |
+| `TARGET_MISMATCH_ABORT` | 防串群终极拦截 | 已进入的会话与目标不一致，紧急终止发送。检查是否有人同时在操作微信 |
+| `CHAT_INPUT_NOT_FOUND` | 找不到聊天输入框 | 没有真正进入会话，或输入框结构变化 |
+| `CLIPBOARD_TEXT_FAILED` | 写剪贴板失败 | 剪贴板被其它程序占用；内容含中文时无法退化成逐字输入，只能失败 |
+| `IMAGE_DOWNLOAD_FAILED` | 图片下载或解码失败 | URL 失效、返回的不是图片、网络问题（WinHTTP） |
+| `IMAGE_CLIPBOARD_FAILED` | 图片写入剪贴板失败 | 图片格式不受支持、剪贴板被占用 |
+| `LOCAL_FILE_NOT_FOUND` | 本地文件不存在 | `sendfile` / `sendpic` 的路径写错或文件已删除 |
+| `FILE_CLIPBOARD_FAILED` | 文件写入剪贴板失败 | 路径权限不足、文件被独占占用 |
+| `API_ERROR` | 调用 HTTP API 失败 | `--api` 模式下服务没起、token 不对、接口返回非成功 |
+| `NO_CONFIG` | 找不到配置文件 | 参考上面的查找顺序，可用 `WECHAT_AUTOMATION_CONFIG` 指定 |
+| `NO_TOKEN` | 配置里没有 token | API 模式需要 token；CLI 直连模式不需要 |
+
+`CLIPBOARD_TEXT_FAILED` 有一个例外：纯 ASCII 内容会退化成 SendKeys 逐字输入（有丢字风险，日志会给出提示）；中文内容无法退化，直接失败。这是刻意的取舍。
+
+## 安全说明
+
+- **粘贴代替逐字输入**：文本先写剪贴板再 `Ctrl+V`，不逐字模拟按键。中文和长文本不会丢字，速度也快得多；写完会回读校验长度，不一致就重试。
+- **防串群三重核验**：点开搜索结果后、粘贴之前，分别检查（1）聊天输入框的 Name、（2）聊天区顶部标题、（3）会话列表项是否处于选中态，任一命中才算进对了会话；发送前还有一次终极核验，不一致就以 `TARGET_MISMATCH_ABORT` 紧急终止。
+- **不发给未完全匹配的会话**：搜索结果里没有与 `--to` / `to` 完全一致的名称时，宁可不发（`CONTACT_NOT_FOUND` / `TARGET_VERIFY_FAILED`），绝不发给“最像”的那个。
+- **API 默认只监听本机**：默认 `127.0.0.1`。改成 `0.0.0.0` 之前请确认防火墙和 token 强度，接口没有限流。
+- **发送会占用鼠标键盘**：会自动移动鼠标点击搜索框和输入框；`lock_mouse_during_send` 可以减少误操作打断。
+
+## 许可与致谢
+
+- 原项目：[LAVARONG/wechat-automation-api](https://github.com/LAVARONG/wechat-automation-api)
+- 本项目：MIT License

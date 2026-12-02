@@ -1,0 +1,313 @@
+//! 配置引导：首次运行时自动生成 config.json（对应原版仓库里的
+//! config.json.example 手工复制流程）。
+//!
+//! 设计目标：整个服务可以用「一条命令」跑起来——`wechat-automation serve`
+//! 在缺少 config.json 时自动生成一份随机 token 的配置并打印出来。
+
+use crate::config;
+use crate::win;
+use std::path::{Path, PathBuf};
+
+pub const TARGET: &str = "bootstrap";
+pub const DEFAULT_PORT: u16 = 8808;
+
+pub struct Bootstrap {
+    pub path: PathBuf,
+    pub created: bool,
+    pub token: Option<String>,
+}
+
+/// 确保存在可用的 config.json：已有配置直接返回；缺失则自动生成一份。
+pub fn ensure() -> Result<Bootstrap, String> {
+    match config::load() {
+        Ok(loaded) => Ok(Bootstrap {
+            path: loaded.path.clone(),
+            created: false,
+            token: loaded.token(),
+        }),
+        Err(load_error) => {
+            // 存在但解析失败时不要悄悄覆盖用户配置。
+            for path in config::candidate_paths() {
+                if path.is_file() {
+                    return Err(format!(
+                        "{}（配置文件已存在但不能使用，请修复或删除后重试）",
+                        load_error
+                    ));
+                }
+            }
+
+            let path = default_path();
+            match write_config(&path, DEFAULT_PORT, false)? {
+                Some(token) => Ok(Bootstrap {
+                    path,
+                    created: true,
+                    token: Some(token),
+                }),
+                None => {
+                    // 另一个进程刚好创建了它，重新读取。
+                    let loaded = config::load()?;
+                    Ok(Bootstrap {
+                        path: loaded.path.clone(),
+                        created: false,
+                        token: loaded.token(),
+                    })
+                }
+            }
+        }
+    }
+}
+
+/// 新配置文件的默认位置：优先当前目录（仓库根目录），否则可执行文件所在目录。
+pub fn default_path() -> PathBuf {
+    if let Ok(value) = std::env::var("WECHAT_AUTOMATION_CONFIG") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+
+    if let Ok(dir) = std::env::current_dir() {
+        if dir.join("Cargo.toml").is_file()
+            || dir.join("run.bat").is_file()
+            || dir.join("config.json.example").is_file()
+        {
+            return dir.join("config.json");
+        }
+    }
+
+    match std::env::current_exe() {
+        Ok(exe) => match exe.parent() {
+            Some(dir) => dir.join("config.json"),
+            None => PathBuf::from("config.json"),
+        },
+        Err(_) => PathBuf::from("config.json"),
+    }
+}
+
+/// 生成 32 位十六进制 token（16 字节随机数）。
+pub fn generate_token() -> String {
+    let mut bytes = [0u8; 16];
+    if !win::random_bytes(&mut bytes) {
+        // 极少数情况下 BCryptGenRandom 不可用：退化为时间 + PID 混合，
+        // 仍然保证每次启动 token 不同（并记录警告）。
+        log_warn!(TARGET, "系统随机数不可用，token 退化为时间戳派生值");
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ ((std::process::id() as u64) << 32);
+        let mut state = seed | 1;
+        for slot in bytes.iter_mut() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *slot = (state & 0xff) as u8;
+        }
+    }
+    let mut token = String::with_capacity(32);
+    for byte in bytes {
+        token.push_str(&format!("{:02x}", byte));
+    }
+    token
+}
+
+/// 渲染默认配置文件内容（UTF-8，2 空格缩进，键顺序与原版示例一致）。
+pub fn config_body(token: &str, port: u16) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!("  \"token\": \"{}\",\n", token));
+    out.push_str("  \"host\": \"127.0.0.1\",\n");
+    out.push_str(&format!("  \"port\": {},\n", port));
+    out.push_str("  \"message_interval\": 1,\n");
+    out.push_str("  \"lock_mouse_during_send\": false,\n");
+    out.push_str("  \"log_level\": \"INFO\",\n");
+    out.push_str("  \"log_file\": \"wechat_automation.log\",\n");
+    out.push_str("  \"monitor_interval\": 0,\n");
+    out.push_str("  \"monitor_max_retries\": 3,\n");
+    out.push_str("  \"wpush\": {\n");
+    out.push_str("    \"apikey\": \"你的apikey\",\n");
+    out.push_str("    \"title\": \"微信监控通知\",\n");
+    out.push_str("    \"content\": \"微信可能已掉线。\"\n");
+    out.push_str("  }\n");
+    out.push_str("}\n");
+    out
+}
+
+/// 写入配置文件。返回 Some(token) 表示新建成功，None 表示文件已存在且未加 --force。
+pub fn write_config(path: &Path, port: u16, force: bool) -> Result<Option<String>, String> {
+    if path.exists() && !force {
+        return Ok(None);
+    }
+    let token = generate_token();
+    let body = config_body(&token, port);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("创建配置目录失败: {}: {}", parent.display(), err))?;
+        }
+    }
+    std::fs::write(path, body)
+        .map_err(|err| format!("写入配置文件失败: {}: {}", path.display(), err))?;
+    Ok(Some(token))
+}
+
+/// `wechat-automation init`：显式生成配置文件。
+pub fn run_init(args: &[String]) -> i32 {
+    let mut force = false;
+    let mut port = DEFAULT_PORT;
+    let mut path = default_path();
+
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "-h" | "--help" => {
+                print_init_usage();
+                return 0;
+            }
+            "-f" | "--force" => {
+                force = true;
+                index += 1;
+            }
+            "--port" => {
+                let value = match args.get(index + 1) {
+                    Some(value) => value,
+                    None => {
+                        eprintln!("--port 缺少参数值");
+                        return 2;
+                    }
+                };
+                match value.trim().parse::<u16>() {
+                    Ok(value) if value > 0 => port = value,
+                    _ => {
+                        eprintln!("--port 参数无效: {}", value);
+                        return 2;
+                    }
+                }
+                index += 2;
+            }
+            "--path" => {
+                let value = match args.get(index + 1) {
+                    Some(value) => value,
+                    None => {
+                        eprintln!("--path 缺少参数值");
+                        return 2;
+                    }
+                };
+                path = PathBuf::from(value);
+                index += 2;
+            }
+            other if other.starts_with("--port=") => {
+                let value = &other["--port=".len()..];
+                match value.trim().parse::<u16>() {
+                    Ok(value) if value > 0 => port = value,
+                    _ => {
+                        eprintln!("--port 参数无效: {}", value);
+                        return 2;
+                    }
+                }
+                index += 1;
+            }
+            other if other.starts_with("--path=") => {
+                path = PathBuf::from(&other["--path=".len()..]);
+                index += 1;
+            }
+            other => {
+                eprintln!("未知参数: {}", other);
+                print_init_usage();
+                return 2;
+            }
+        }
+    }
+
+    if path.exists() && !force {
+        println!("配置文件已存在: {}", path.display());
+        if let Ok(loaded) = config::load_from(&path) {
+            if let Some(token) = loaded.token() {
+                println!("当前 API token: {}", token);
+            }
+        }
+        println!("如需重新生成（会覆盖现有配置）请加 --force");
+        return 0;
+    }
+
+    match write_config(&path, port, force) {
+        Ok(Some(token)) => {
+            println!("已生成配置文件: {}", path.display());
+            println!("API token: {}", token);
+            println!();
+            println!("启动服务: wechat-automation serve");
+            log_info!(TARGET, "已生成配置文件: {}", path.display());
+            0
+        }
+        Ok(None) => {
+            println!("配置文件已存在: {}", path.display());
+            0
+        }
+        Err(err) => {
+            eprintln!("初始化失败: {}", err);
+            1
+        }
+    }
+}
+
+fn print_init_usage() {
+    println!("用法: wechat-automation init [--force] [--port <端口>] [--path <路径>]");
+    println!();
+    println!("生成 config.json（默认生成在当前目录，随机 32 位十六进制 token）。");
+    println!("  -f, --force     覆盖已存在的配置文件");
+    println!("      --port N    监听端口（默认 8808）");
+    println!("      --path P    配置文件路径");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::Json;
+
+    #[test]
+    fn config_body_is_valid_json_with_expected_keys() {
+        let body = config_body("abc123", 9000);
+        let parsed = Json::parse(&body).expect("generated config parses");
+        let object = match &parsed {
+            Json::Obj(items) => items,
+            other => panic!("expected object, got {:?}", other),
+        };
+        let get = |key: &str| object.iter().find(|(name, _)| name == key).map(|(_, value)| value);
+        assert!(matches!(get("token"), Some(Json::Str(text)) if text == "abc123"));
+        assert!(matches!(get("host"), Some(Json::Str(text)) if text == "127.0.0.1"));
+        assert!(matches!(get("port"), Some(Json::Int(9000))));
+        assert!(matches!(get("message_interval"), Some(Json::Int(1))));
+        assert!(matches!(get("lock_mouse_during_send"), Some(Json::Bool(false))));
+        assert!(matches!(get("monitor_interval"), Some(Json::Int(0))));
+        assert!(matches!(get("wpush"), Some(Json::Obj(_))));
+    }
+
+    #[test]
+    fn generate_token_is_32_hex_chars() {
+        let token = generate_token();
+        assert_eq!(token.len(), 32);
+        assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(token, generate_token());
+    }
+
+    #[test]
+    fn write_config_respects_force() {
+        let dir = std::env::temp_dir().join(format!(
+            "wechat-automation-bootstrap-{}",
+            std::process::id()
+        ));
+        let path = dir.join("config.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let token = write_config(&path, 8808, false).expect("first write").expect("token");
+        assert!(path.is_file());
+        assert_eq!(write_config(&path, 8808, false).expect("second write"), None);
+
+        let forced = write_config(&path, 9100, true).expect("forced write").expect("token");
+        assert_ne!(token, forced);
+        let loaded = config::load_from(&path).expect("load forced config");
+        assert_eq!(loaded.port(), 9100);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

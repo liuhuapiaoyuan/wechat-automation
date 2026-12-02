@@ -1,0 +1,88 @@
+//! 微信 PC 自动化服务 —— 零依赖 Rust 实现。
+//!
+//! 等价于原 Python 项目 https://github.com/LAVARONG/wechat-automation-api 的
+//! scripts/app.py + skill_cli.py + monitor.py + message_queue.py + wechat_controller.py，
+//! 不使用任何第三方 crate：只有 std，以及对 Windows 系统 DLL 的手写 FFI。
+
+#![allow(dead_code)] // 保留与 Python 原版一一对应的辅助函数/字段，部分仅在测试或未来路径中使用。
+
+#[macro_use]
+mod log;
+
+mod app;
+mod bootstrap;
+mod clipboard;
+mod cli;
+mod config;
+mod doctor;
+mod http_client;
+mod http_server;
+mod image;
+mod json;
+mod keys;
+mod md5;
+mod monitor;
+mod queue;
+mod uia;
+mod uia_gen;
+mod util;
+mod wechat;
+mod win;
+
+fn usage() {
+    println!("微信自动化服务 (Rust 零依赖版)");
+    println!();
+    println!("用法: wechat-automation [子命令]");
+    println!();
+    println!("子命令:");
+    println!("  serve     启动 HTTP API 服务（默认）");
+    println!("  send      命令行发送消息（等价于 skill_cli.py）");
+    println!("  monitor   微信掉线监控（等价于 monitor.py）");
+    println!("  doctor    只读诊断：打印 UI Automation 树，排查找不到微信控件的问题");
+    println!("  init      生成 config.json（随机 token），可加 --force / --port / --path");
+    println!();
+    println!("示例:");
+    println!("  wechat-automation serve");
+    println!("  wechat-automation send --to 文件传输助手 --content 你好 --json");
+    println!("  wechat-automation doctor windows");
+    println!("  wechat-automation init --port 8808");
+}
+
+fn main() {
+    // Windows 控制台默认是 GBK 代码页，统一成 UTF-8，保证中文输出不乱码。
+    win::set_console_utf8();
+    // 与 Python 版 uiautomation 模块导入时的行为对齐：进程必须是 Per-Monitor
+    // DPI Aware，否则高 DPI 下 UIA 返回的物理像素矩形与 SetCursorPos 坐标系
+    // 不一致，点击会偏移。必须在任何 UIA / 窗口坐标调用之前完成。
+    win::enable_dpi_awareness();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "serve".to_string());
+    let rest: Vec<String> = if args.is_empty() {
+        Vec::new()
+    } else {
+        args[1..].to_vec()
+    };
+
+    let code = match command.as_str() {
+        "serve" => app::run(),
+        "init" => bootstrap::run_init(&rest),
+        "monitor" => monitor::run(),
+        "doctor" => doctor::run(&rest),
+        "send" => cli::run(&rest),
+        "-h" | "--help" | "help" => {
+            usage();
+            0
+        }
+        other if other.starts_with('-') => cli::run(&args),
+        other => {
+            eprintln!("未知子命令: {}", other);
+            eprintln!("可用子命令: serve | send | monitor | doctor | init");
+            2
+        }
+    };
+    std::process::exit(code);
+}

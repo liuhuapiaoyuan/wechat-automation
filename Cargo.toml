@@ -1,0 +1,19 @@
+[package]
+name = "wechat-automation"
+version = "0.1.0"
+edition = "2021"
+description = "WeChat PC automation HTTP API service (zero-dependency Rust rewrite)"
+license = "MIT"
+
+# NOTE: intentionally empty. This crate has ZERO dependencies.
+[dependencies]
+
+[[bin]]
+name = "wechat-automation"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 2
+# Keep unwinding so catch_unwind (queue worker, HTTP threads, CLI) can contain
+# panics instead of killing the whole service.
+panic = "unwind"

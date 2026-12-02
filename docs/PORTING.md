@@ -1,0 +1,155 @@
+# 移植对照：Python → Rust
+
+本文记录 `wechat-automation-api`（Python）到本仓库（Rust）的映射关系：哪个文件对应哪个模块、每个第三方依赖被什么替换、以及哪些行为必须逐字保持。
+
+移植目标只有一句话：**去掉一切外部依赖，但发送行为、接口语义、结果码和中文提示保持不变。**
+
+## 1. 模块映射
+
+| Python | Rust | 职责 |
+| --- | --- | --- |
+| `scripts/app.py` | `src/app.rs` | HTTP API 应用：路由、token 校验、参数校验、入队、`/status`、`/health` |
+| `scripts/message_queue.py` | `src/queue.rs` | 消息队列、后台 worker、sticky 联系人选取、`message_interval` 节流 |
+| `scripts/monitor.py` | `src/monitor.rs` | 窗口存活检查、失败计数、WPush 告警 |
+| `scripts/skill_cli.py` | `src/cli.rs` | `send` 子命令：参数解析、自动/API/直连三种模式、`--json` 输出 |
+| `scripts/wechat_controller.py` | `src/wechat.rs` + `src/uia.rs` + `src/keys.rs` + `src/clipboard.rs` + `src/image.rs` | 窗口查找、搜索联系人、发送文本/图片/文件、防串群核验 |
+| —（Python 侧由 pywin32 / ctypes 承担） | `src/win.rs` | 全部 Win32 FFI 声明：窗口、消息、剪贴板、GDI+、WinHTTP、Winsock、ole32 |
+| —（Flask 承担） | `src/http_server.rs` | HTTP 服务端：请求行/头解析、`Content-Length` 与 chunked 请求体、响应写出 |
+| —（requests 承担） | `src/http_client.rs` | HTTP 客户端：图片下载、WPush POST |
+| —（json 模块承担） | `src/json.rs` | JSON 解析与序列化 |
+| —（hashlib 承担） | `src/md5.rs` | MD5，用于图片缓存文件名 |
+| —（logging 承担） | `src/log.rs` | 控制台 + 文件日志，级别过滤 |
+| —（config 读取散落在各脚本） | `src/config.rs` | 配置加载、查找顺序、默认值 |
+| —（零散工具函数） | `src/util.rs` | sleep、时间戳、屏幕换算、字符串处理 |
+| — | `src/doctor.rs` | **新增**：只读环境诊断，不改变微信状态 |
+| — | `src/uia_gen.rs` | **新增**：按 `UIAutomationClient.h` 生成的 COM 常量与 vtable 布局 |
+
+`src/wechat.rs` 是最重的一块（约 49 KB），它合并了 Python 版 `wechat_controller.py` 的完整流程；拆出来的 `uia.rs` / `keys.rs` / `clipboard.rs` / `image.rs` 只是把「怎么调 UIA」「怎么按键」「怎么放剪贴板」「怎么处理图片」四种底层能力分开，业务流程仍然集中在 `wechat.rs`，方便逐段对照原实现。
+
+## 2. 第三方依赖替换
+
+| Python 依赖 | 用途 | Rust 替代 | 保证点 |
+| --- | --- | --- | --- |
+| **Flask** | HTTP 服务 | `src/http_server.rs`：Winsock TCP，一连接一线程，支持 `Content-Length` 与 chunked 请求体 | 状态码（200/400/401/500）与错误语义一致；响应带 `Connection: close` |
+| **requests** | 下载图片、调 WPush | `src/http_client.rs`：WinHTTP | 超时、User-Agent、重试次数（3 次 / 间隔 1.0 秒）一致 |
+| **Pillow** | 图片解码/编码 | `src/image.rs`：GDI+ | 下载图先校验再重编码为 PNG，缓存 `%TEMP%\wechat_image_cache`；剪贴板图片写 `CF_DIB` |
+| **pyperclip** | 剪贴板文本 | `src/clipboard.rs`：`CF_UNICODETEXT` | 写入后回读比对，3 次重试 |
+| **pywin32** | 窗口/消息/剪贴板/DIB/HDROP | `src/win.rs` + `src/clipboard.rs`：手写 `extern "system"` | 同一批 Win32 API，同一套调用顺序 |
+| **uiautomation** | UIA 驱动 | `src/uia.rs` + `src/uia_gen.rs`：手写 COM vtable 调 `IUIAutomation` | 限深先序 DFS、`searchDepth` 语义、控件匹配顺序一致 |
+| **Appium / selenium** | 原项目里的可选自动化通道 | 未移植 | 统一走 UIA；发送流程不依赖任何浏览器/移动端驱动 |
+| **pytest** | 测试 | `cargo test`（`#[cfg(test)]` 模块） | 覆盖 JSON、配置默认值、SendKeys 记号、MD5 等纯逻辑；端到端发送需真实微信，不写成自动化测试 |
+
+除此之外没有别的依赖。`Cargo.toml` 的 `[dependencies]` 保持为空，没有 `build.rs`，没有 vendored C 代码。
+
+## 3. 等价性保证
+
+下面这些不是“差不多”，而是移植时必须守住的契约。
+
+### 3.1 结果码与中文提示
+
+`SendResult { success, code, message }` 与 Python 版的返回结构一一对应，成功固定为 `code = "OK"`。失败码见下表，出现位置与原版一致：
+
+| 代码 | 触发点 |
+| --- | --- |
+| `WECHAT_WINDOW_NOT_FOUND` | 主窗口查找失败（含 `Ctrl+Alt+W` 唤醒尝试之后仍失败） |
+| `SEARCH_BOX_NOT_FOUND` | `Ctrl+F` 与焦点/类名探测都没拿到搜索框 |
+| `CONTACT_NOT_FOUND` | 搜索结果里没有目标名称 |
+| `TARGET_VERIFY_FAILED` | 点开结果后核验目标失败，未进入发送阶段 |
+| `TARGET_MISMATCH_ABORT` | 发送前的终极核验发现会话不一致，紧急终止 |
+| `CHAT_INPUT_NOT_FOUND` | 找不到聊天输入框 |
+| `CLIPBOARD_TEXT_FAILED` | 文本写剪贴板 3 次仍失败 |
+| `IMAGE_DOWNLOAD_FAILED` | 图片下载或解码失败 |
+| `IMAGE_CLIPBOARD_FAILED` | 图片写剪贴板失败 |
+| `LOCAL_FILE_NOT_FOUND` | `sendfile` / `sendpic` 的本地路径不存在 |
+| `LOCAL_FILE_INVALID` | 路径存在但不是文件（例如目录） |
+| `LOCAL_FILE_PATH_ERROR` | 路径解析过程抛出异常 |
+| `FILE_CLIPBOARD_FAILED` | 文件写剪贴板（`CF_HDROP`）失败 |
+| `SESSION_ACTIVATE_ERROR` | 从会话列表激活联系人时抛出异常 |
+| `CONTACT_SEARCH_ERROR` | 搜索联系人流程抛出异常 |
+| `SEND_TEXT_ERROR` / `SEND_IMAGE_ERROR` / `SEND_FILE_ERROR` | 发送文本 / 图片 / 文件过程抛出异常 |
+| `IMAGE_DOWNLOAD_ERROR` | 图片下载流程抛出异常（区别于重试耗尽的 `IMAGE_DOWNLOAD_FAILED`） |
+| `API_ERROR` | CLI 以 API 模式调用时接口返回失败或网络错误 |
+| `NO_CONFIG` / `NO_TOKEN` | CLI 侧配置缺失 / 缺 token |
+
+中文提示文本沿用原版，例如：
+
+- `未找到微信窗口，请确认微信 PC 客户端已启动并登录；如使用精简版或 Ghost 系统，请先开启一次 Windows“讲述人”以激活辅助功能。`
+- `未找到微信搜索框，可能是微信版本 UI 结构变化、窗口未完全加载或系统 UI 自动化不可用。`
+- `未找到聊天输入框，可能未成功进入目标会话或微信 UI 结构已变化。`
+- `防串群终极拦截: {原因}，已紧急终止发送！`（图片/文件版分别是“已紧急终止图片发送！”与“已紧急终止文件发送！”）
+
+### 3.2 重试次数与等待时长
+
+| 动作 | 次数 | 等待 |
+| --- | --- | --- |
+| 激活窗口后等待 | — | 0.2 秒 |
+| `Ctrl+F` 后等待搜索框 | — | 0.3 秒 |
+| 聊天输入框查找 | 3（可参数化） | 每次间隔 0.15 秒 |
+| 剪贴板写入 + 回读校验 | 3 | 写后 0.05 秒回读；失败后 0.1 秒再试 |
+| 目标核验 `verify_active_chat` | 3 | 每次间隔 0.2 秒 |
+| 图片下载 | 3 | 每次间隔 1.0 秒 |
+| 图片/文件写剪贴板 | 3 | 与原版一致 |
+| 输入框粘贴后等待 | — | 与原版一致（先 `Ctrl+A` 清空再粘贴） |
+
+### 3.3 搜索、点击与输入顺序
+
+1. 查找主窗口：`mmui::MainWindow` → `WeChatMainWndForPC` → 窗口 Name `微信` 兜底。
+2. 激活搜索：先发 `{Ctrl}f`，读焦点元素；拿不到就按 ClassName / AutomationId 逐层探测；3.x 回退为回车确认。
+3. 搜索词入框：优先写剪贴板 + `Ctrl+V`；剪贴板失败且内容是纯 ASCII 时退化为 SendKeys 逐字输入（日志告警“仅推荐英文”）。
+4. 点击搜索结果：`SetCursorPos` + `mouse_event` 绝对坐标（归一化到屏幕范围），走的是 UI 元素的实际矩形中心。
+5. 核验会话：输入框 Name → 顶部标题 `CHAT_TITLE_AUTOMATION_ID` → 会话项 `mmui::ChatSessionCell` / `session_item_<name>` 的 `SelectionItemPattern.IsSelected`。
+6. 输入内容：`Ctrl+A` 清空 → 写剪贴板 → `Ctrl+V`；换行用 `{Shift}{Enter}`，最后 `Enter` 发送。
+7. 发送前再核验一次，不一致就 `TARGET_MISMATCH_ABORT`。
+
+按键全部经过 `keys::send_keys` 的记号解释器，支持的记号与原版相同：`{Ctrl}f`、`{Ctrl}{Alt}w`、`{Ctrl}a{Back}`、`{Shift}{Enter}`；普通字符用 `SendInput` + `KEYEVENTF_UNICODE`，避免输入法状态影响。
+
+### 3.4 队列语义
+
+- 队列是 FIFO，`Mutex + Condvar` 实现，对应原版的 `threading.Condition`。
+- 后台 worker 一次取一条，发送完成后等待 `message_interval` 秒再取下一条。
+- **sticky 联系人**：如果上一条消息的目标仍是当前微信会话，下一条跳过“搜索联系人”整段流程，直接回到输入框。这是连续发给同一个人时很快的原因，也是移植里最容易漏掉的优化。
+- 单条消息失败只记录日志并返回结果，worker 继续处理后续消息。
+
+### 3.5 配置与日志
+
+- 配置键、类型、默认值与 Python 版完全相同（见 `README.md` 的配置表）。
+- 日志级别名（`DEBUG` / `INFO` / `WARNING` / `ERROR`）、模块标签（如 `TARGET`）与原版一致，便于直接对照两边日志。
+- 唯一的语义差异是**配置文件查找顺序**：Rust 版会依次尝试 `$WECHAT_AUTOMATION_CONFIG`、可执行文件目录、最多三级父目录、最后才是当前工作目录 `./config.json`，而不是固定读仓库根目录（exe 目录优先，避免从无关目录启动时读错配置）。这样从 `target\debug` / `target\release` 直接运行也能找到仓库根配置。日志文件跟随实际加载的配置。
+- 新增 `init` 子命令，`serve` 在缺少配置时也会自动生成（随机 32 位 hex token）并打印，等价于原版 `copy config.json.example config.json` + 手工填 token。
+
+### 3.6 有意偏差（全部有理由）
+
+| 偏差 | 原因 |
+| --- | --- |
+| 出站 HTTPS 用 WinHTTP | 保持零 crate；`requests` 不可用 |
+| HTTP 服务端是手写 Winsock TCP 服务 | 保持零 crate；不用 Flask / hyper |
+| JSON 转义保持 Flask 风格 | HTTP 响应仍把非 ASCII 转义成 `\uXXXX`，键序与分隔符一致；仅 `send --json`（对应 `ensure_ascii=False`）直出 UTF-8 |
+| 图片走 GDI+，统一转 PNG | 保持零 crate，替代 Pillow |
+| UIA 走手写 COM vtable | 保持零 crate，替代 `uiautomation` |
+| 队列用 `Mutex + Condvar` | Rust 没有 `threading.Condition`，语义等价 |
+| `monitor` 是同一二进制的子命令 | 不再需要 Python 子进程与解释器路径 |
+| `monitor` 子进程加入 Job Object | 父进程崩溃/被杀时不会残留孤儿监控进程（Python 版靠 atexit，异常退出会漏） |
+| 启动时设置 Per-Monitor V2 DPI awareness | Python 版由 `uiautomation` 导入时设置，Rust 必须自己设置，否则高 DPI 下点击偏移 |
+| HTTP 服务端加上限（8 KiB 请求行 / 64 KiB 头 / 8 MiB 体 / 128 连接 / 30 秒超时） | 手写 TCP 服务不能像 Flask 那样依赖成熟框架，必须有边界防护 |
+| 发送入口 `catch_unwind` / 发送锁 unwind 时解锁 | Rust panic 不能穿透到队列线程；`BlockInput` 必须保证释放 |
+| SendKeys 花括号转义用 `{{}` / `{}}` | Python 版的 `{{` / `}}` 对 `uiautomation.SendKeys` 非法，属于原版 bug 修正 |
+
+## 4. 未移植内容
+
+- **Appium / selenium 通道**：原项目里属于可选/历史路径，本项目只保留 UIA 一条主线。
+- **Flask 的开发服务器特性**：自动重载、Werkzeug 调试页、表单编码解析都不复制；错误一律返回 JSON。
+- **Linux / macOS 支持**：整个实现建立在 Win32 + UIA 上，不支持其它平台。
+- **Python 版的 CLI 输出装饰**（如果有颜色/表格）：`send` 只保证语义与 `--json` 结构，控制台排版不逐字复刻。
+
+## 5. 验证清单
+
+在目标机器上完成一次移植验收，建议按顺序：
+
+1. `cargo build --release`：确认无警告级别的依赖问题，产物在 `target\release`。
+2. `cargo test`：JSON、配置默认值、SendKeys、MD5 等纯逻辑用例全绿。
+3. `wechat-automation.exe doctor counts`：微信窗口后代数量正常（几十到几百），否则先解决 UIA 环境问题。
+4. `wechat-automation.exe doctor wx 6 800`：确认 `chat_input_field`、`mmui::ChatSessionCell`、搜索框仍在树里。
+5. `send --to 文件传输助手 --content test --json`：确认返回 `{"code":"OK",...,"success":true}`。
+6. `send` 发图片与文件各一次，确认 `%TEMP%\wechat_image_cache` 有缓存、微信侧收到的是可预览的图片。
+7. `serve` 起服务，用 curl 打 `/health`、`/status`、`POST /`，比对状态码与响应体（尤其是 401 的 `无效的 token`）。
+8. 故意把 `--to` 写成一个不存在的名字：应当得到 `CONTACT_NOT_FOUND` 而不是发错人。

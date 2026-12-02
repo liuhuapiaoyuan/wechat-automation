@@ -1,0 +1,16 @@
+{
+  "token": "your-token-here",
+  "host": "127.0.0.1",
+  "port": 8808,
+  "message_interval": 1,
+  "lock_mouse_during_send": false,
+  "log_level": "INFO",
+  "log_file": "wechat_automation.log",
+  "monitor_interval": 0,
+  "monitor_max_retries": 3,
+  "wpush": {
+    "apikey": "your-wpush-apikey",
+    "title": "微信掉线告警",
+    "content": "微信客户端窗口已丢失，请检查。"
+  }
+}
