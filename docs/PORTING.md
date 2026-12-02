@@ -23,8 +23,14 @@
 | —（零散工具函数） | `src/util.rs` | sleep、时间戳、屏幕换算、字符串处理 |
 | — | `src/doctor.rs` | **新增**：只读环境诊断，不改变微信状态 |
 | — | `src/uia_gen.rs` | **新增**：按 `UIAutomationClient.h` 生成的 COM 常量与 vtable 布局 |
+| —（原版无此能力） | `src/capture.rs` | **新增**：`BitBlt` 截图（整屏 / 窗口区域），产出 top-down BGRA |
+| —（原版无此能力） | `src/winrt.rs` | **新增**：手写 WinRT ABI：`HSTRING`、`RoGetActivationFactory`、`IInspectable` 对象包装 |
+| —（原版无此能力） | `src/ocr.rs` | **新增**：调用系统 `Windows.Media.Ocr` 做中文识别、文本行归一化与相似度 |
+| —（原版无此能力） | `src/visual.rs` | **新增**：视觉兜底发送（截图 + OCR 定位/核验），`send --visual` 与 `ocr` 子命令的实现 |
 
 `src/wechat.rs` 是最重的一块（约 49 KB），它合并了 Python 版 `wechat_controller.py` 的完整流程；拆出来的 `uia.rs` / `keys.rs` / `clipboard.rs` / `image.rs` 只是把「怎么调 UIA」「怎么按键」「怎么放剪贴板」「怎么处理图片」四种底层能力分开，业务流程仍然集中在 `wechat.rs`，方便逐段对照原实现。
+
+`src/visual.rs` 是原版完全没有的第二条发送通道：微信 4.x 在部分账号上不暴露 UI Automation 树（主窗口只有 2 个后代控件），此时 `wechat.rs` 的整条 UIA 路径必然失败，视觉模式改走「截图 → 系统 OCR 定位 → 鼠标点击 → OCR 核验 → 剪贴板粘贴 → 回车」。两条通道共用 `SendResult`、结果码风格和发送锁，但互不依赖；`send --visual` 与 `config.json` 的 `visual: true` 决定走哪条。
 
 ## 2. 第三方依赖替换
 
@@ -38,6 +44,8 @@
 | **uiautomation** | UIA 驱动 | `src/uia.rs` + `src/uia_gen.rs`：手写 COM vtable 调 `IUIAutomation` | 限深先序 DFS、`searchDepth` 语义、控件匹配顺序一致 |
 | **Appium / selenium** | 原项目里的可选自动化通道 | 未移植 | 统一走 UIA；发送流程不依赖任何浏览器/移动端驱动 |
 | **pytest** | 测试 | `cargo test`（`#[cfg(test)]` 模块） | 覆盖 JSON、配置默认值、SendKeys 记号、MD5 等纯逻辑；端到端发送需真实微信，不写成自动化测试 |
+| —（视觉模式用） | 截图 | `src/capture.rs`：`GetDC` / `BitBlt` / `GetDIBits` | 32bpp top-down BGRA，与 OCR 的 `SoftwareBitmap(Bgra8)` 直接对接 |
+| —（视觉模式用） | 中文 OCR | `src/ocr.rs` + `src/winrt.rs`：系统 `Windows.Media.Ocr` | 不下载模型、不引入 crate；只用系统已安装的中文识别组件 |
 
 除此之外没有别的依赖。`Cargo.toml` 的 `[dependencies]` 保持为空，没有 `build.rs`，没有 vendored C 代码。
 
@@ -71,6 +79,24 @@
 | `API_ERROR` | CLI 以 API 模式调用时接口返回失败或网络错误 |
 | `NO_CONFIG` / `NO_TOKEN` | CLI 侧配置缺失 / 缺 token |
 
+视觉兜底模式（`--visual` / `visual: true`）使用自己的一组结果码，与 UIA 路径互不重叠：
+
+| 代码 | 触发点 |
+| --- | --- |
+| `VISUAL_UNAVAILABLE` | `Visual::from_config()` 失败（找不到窗口 / 无法切前台 / OCR 初始化失败） |
+| `WINDOW_NOT_FOREGROUND` | 关键步骤前微信不在前台，主动中止 |
+| `SEARCH_BOX_NOT_FOUND` | `Ctrl+F` 后 OCR 在搜索区读不到任何结果行 |
+| `CONTACT_NOT_FOUND` | 搜索结果里没有逐字匹配（相似度兜底也没命中）的行 |
+| `TARGET_VERIFY_FAILED` | 点击后 OCR 读到的顶部标题与目标不符 |
+| `OCR_UNAVAILABLE` | 截图或 OCR 调用失败 |
+| `INPUT_NOT_CONFIRMED` | 粘贴后 OCR 在输入区读不到预期文字 |
+| `EMPTY_CONTENT` / `INVALID_CONTACT` | 内容为空 / 联系人名为空 |
+| `CLIPBOARD_TEXT_FAILED` / `IMAGE_CLIPBOARD_FAILED` / `FILE_CLIPBOARD_FAILED` | 剪贴板写入失败，与 UIA 路径同名同义 |
+| `IMAGE_URL_NOT_IMAGE` / `IMAGE_DOWNLOAD_FAILED` | 图片 URL 不是图片 / 下载失败 |
+| `SEND_TEXT_ERROR` / `SEND_IMAGE_ERROR` / `SEND_FILE_ERROR` | 视觉发送流程内部异常 |
+
+视觉模式的原则与 UIA 路径一致：**任何一次核验不过都中止**。它比 UIA 多两次 OCR 核验（标题、输入框），因为看不到控件树就只剩「肉眼」这一道保险。
+
 中文提示文本沿用原版，例如：
 
 - `未找到微信窗口，请确认微信 PC 客户端已启动并登录；如使用精简版或 Ghost 系统，请先开启一次 Windows“讲述人”以激活辅助功能。`
@@ -100,6 +126,17 @@
 5. 核验会话：输入框 Name → 顶部标题 `CHAT_TITLE_AUTOMATION_ID` → 会话项 `mmui::ChatSessionCell` / `session_item_<name>` 的 `SelectionItemPattern.IsSelected`。
 6. 输入内容：`Ctrl+A` 清空 → 写剪贴板 → `Ctrl+V`；换行用 `{Shift}{Enter}`，最后 `Enter` 发送。
 7. 发送前再核验一次，不一致就 `TARGET_MISMATCH_ABORT`。
+
+视觉模式（`--visual`）的顺序完全不同，因为它拿不到控件：
+
+1. `EnumWindows` 找微信主窗口（`Qt*` 类名 + 标题「微信」，或 `WeChatMainWndForPC`），必要时回退到 UIA 元素的 `NativeWindowHandle`；窗口被最小化到托盘时句柄仍在，允许隐藏窗口。
+2. `ShowWindow` + `SetForegroundWindow` 最多 4 次；仍不在前台就 `WINDOW_NOT_FOREGROUND` / `VISUAL_UNAVAILABLE` 中止，绝不把按键发给别的程序。
+3. `Ctrl+F` → `Ctrl+A` `Back` → 剪贴板写入名称 → `Ctrl+V` → 截屏 → 放大 4 倍 → OCR。
+4. 只在「结果列」范围内（窗口左侧约 0.35 宽、纵向 0.10H 以下）找**归一化后逐字相等**的行；找不到退化为相似度 ≥ 0.8 的候选，但点击后一定会核验标题。
+5. 点击候选行中心 → 等 0.7 秒 → OCR 顶部标题区（从 0.28W 起，避免切掉第一个字）→ 与目标比对（相等 / 包含 / 相似度 ≥ 0.7）。
+6. 粘贴内容 → OCR 输入区（窗口底部往上 195px 到 40px）确认读到预期文字 → `Enter` → 成功。
+
+OCR 在汉字之间会插空格、偶尔认成形近字（如「输」→「蝓」），所以比较前先 `normalize()`（去空格标点、常见繁简形归一），再允许相似度容错；容错只用于「核验」，搜索定位仍要求逐字匹配或高相似度，两道关都不放过歧义。
 
 按键全部经过 `keys::send_keys` 的记号解释器，支持的记号与原版相同：`{Ctrl}f`、`{Ctrl}{Alt}w`、`{Ctrl}a{Back}`、`{Shift}{Enter}`；普通字符用 `SendInput` + `KEYEVENTF_UNICODE`，避免输入法状态影响。
 
@@ -133,6 +170,8 @@
 | HTTP 服务端加上限（8 KiB 请求行 / 64 KiB 头 / 8 MiB 体 / 128 连接 / 30 秒超时） | 手写 TCP 服务不能像 Flask 那样依赖成熟框架，必须有边界防护 |
 | 发送入口 `catch_unwind` / 发送锁 unwind 时解锁 | Rust panic 不能穿透到队列线程；`BlockInput` 必须保证释放 |
 | SendKeys 花括号转义用 `{{}` / `{}}` | Python 版的 `{{` / `}}` 对 `uiautomation.SendKeys` 非法，属于原版 bug 修正 |
+| 新增视觉兜底通道（截图 + 系统 OCR） | Python 版只走 UIA；微信 4.x 空树时原版直接失效，视觉通道是能力补充而非替代 |
+| 视觉模式用系统 OCR 而非下载模型 | 保持零依赖、零模型体积；中文识别组件随 Windows 语言包提供 |
 
 ## 4. 未移植内容
 
@@ -153,3 +192,7 @@
 6. `send` 发图片与文件各一次，确认 `%TEMP%\wechat_image_cache` 有缓存、微信侧收到的是可预览的图片。
 7. `serve` 起服务，用 curl 打 `/health`、`/status`、`POST /`，比对状态码与响应体（尤其是 401 的 `无效的 token`）。
 8. 故意把 `--to` 写成一个不存在的名字：应当得到 `CONTACT_NOT_FOUND` 而不是发错人。
+9. `wechat-automation.exe doctor`：确认「视觉兜底」段打印 `OCR 可用，识别语言: zh-Hans-CN` 与微信窗口位置。
+10. `wechat-automation.exe ocr --window --lines`：确认能读到微信界面文字与屏幕坐标（这是视觉模式的排障入口）。
+11. `send --visual --to 文件传输助手 --content 视觉模式测试 --json`：确认日志依次出现「视觉搜索命中」「聊天标题核验通过」「输入框内容核验通过」与 `{"code":"OK","success":true}`。
+12. 视觉模式下故意把前台切走（Alt+Tab）：应当得到 `WINDOW_NOT_FOREGROUND` 而不是发到别的窗口。

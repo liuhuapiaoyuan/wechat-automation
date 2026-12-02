@@ -64,8 +64,8 @@ pub fn load_from(path: &Path) -> Result<Config, String> {
     // Windows 记事本 / PowerShell 5.1 的 -Encoding UTF8 都会在文件开头写入 UTF-8 BOM，
     // 直接交给 JSON 解析器会报“非法字符”，这里先剥离。
     let text = text.strip_prefix('\u{feff}').unwrap_or(text.as_str());
-    let data = Json::parse(text)
-        .map_err(|e| format!("配置文件 {} 解析失败: {}", path.display(), e))?;
+    let data =
+        Json::parse(text).map_err(|e| format!("配置文件 {} 解析失败: {}", path.display(), e))?;
     if !matches!(data, Json::Obj(_)) {
         return Err(format!("配置文件 {} 必须是 JSON 对象", path.display()));
     }
@@ -165,12 +165,24 @@ impl Config {
         self.get(key).and_then(|v| v.as_f64()).unwrap_or(default)
     }
 
+    /// 是否使用「截图 + 系统 OCR」的视觉兜底模式发送（微信 4.x 的 UIA 树不可用时）。
+    pub fn visual(&self) -> bool {
+        self.bool_or("visual", false)
+    }
+
+    /// 视觉模式下的截图放大倍数，默认 4.0（OCR 对小字号中文更稳）。
+    pub fn ocr_scale(&self) -> f64 {
+        self.f64_or("ocr_scale", 4.0)
+    }
+
     pub fn opt_i64(&self, key: &str) -> Option<i64> {
         self.get(key).and_then(|v| v.as_i64())
     }
 
     pub fn token(&self) -> Option<String> {
-        self.get("token").and_then(|v| v.as_str()).map(|s| s.to_string())
+        self.get("token")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
     }
 
     pub fn host(&self) -> String {

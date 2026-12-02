@@ -78,7 +78,10 @@ fn dump(element: &Element, depth: u32, max_depth: u32, budget: &mut i64) {
         let mut line = describe(&child, &indent);
         if let Some(rect) = child.bounding_rect() {
             if rect.width() > 0 && rect.height() > 0 && depth <= 2 {
-                line.push_str(&format!(" rect=({},{},{},{})", rect.left, rect.top, rect.right, rect.bottom));
+                line.push_str(&format!(
+                    " rect=({},{},{},{})",
+                    rect.left, rect.top, rect.right, rect.bottom
+                ));
             }
         }
         println!("{}", line);
@@ -98,6 +101,36 @@ pub fn run(args: &[String]) -> i32 {
     println!("屏幕分辨率: {}x{}", width, height);
     println!("进程号: {}", std::process::id());
     println!("鼠标位置: {:?}", win::get_cursor_pos());
+
+    println!("== 视觉兜底（截图 + 系统 OCR） ==");
+    match crate::ocr::recognizer_summary() {
+        Ok(summary) => println!("OCR 可用，识别语言: {}", summary),
+        Err(error) => println!("OCR 不可用: {}", error),
+    }
+    match win::find_wechat_window() {
+        Some(hwnd) => {
+            println!(
+                "微信窗口: 0x{:X} class={:?} name={:?} 可见={}",
+                hwnd,
+                win::window_class_name(hwnd),
+                win::window_text(hwnd),
+                win::is_window_visible(hwnd)
+            );
+            match win::window_rect(hwnd) {
+                Some(rect) => println!(
+                    "视觉窗口位置: ({}, {})-({}, {}) {}x{}",
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.bottom,
+                    rect.width(),
+                    rect.height()
+                ),
+                None => println!("视觉窗口位置: <不可用>"),
+            }
+        }
+        None => println!("微信窗口: 未找到"),
+    }
 
     println!("== UI Automation ==");
     let root = match Element::root() {

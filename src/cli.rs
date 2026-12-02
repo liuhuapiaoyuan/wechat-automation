@@ -21,6 +21,7 @@ struct Options {
     content: String,
     action: String,
     json_output: bool,
+    visual: bool,
     force_api: bool,
     no_api: bool,
     lock_mouse: bool,
@@ -35,6 +36,7 @@ fn usage() -> &'static str {
   --content <内容>     消息内容、图片URL或本地文件路径（必填）\n\
   --action <类型>      sendtext(默认)、sendpic 或 sendfile\n\
   --json               以 JSON 格式输出结果，便于 Agent 稳定解析\n\
+  --visual             跳过 UI Automation，用截图 + 系统 OCR 的视觉模式发送\n\
   --api                强制使用 API 模式（需先启动 serve 服务）\n\
   --no-api             强制使用 CLI 模式（跳过 API 自动检测）\n\
   --lock-mouse         发送时临时锁定鼠标，防止误触\n\
@@ -59,6 +61,7 @@ fn is_known_flag(name: &str) -> bool {
             | "--content"
             | "--action"
             | "--json"
+            | "--visual"
             | "--api"
             | "--no-api"
             | "--lock-mouse"
@@ -93,6 +96,7 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
     let mut content: Option<String> = None;
     let mut action = "sendtext".to_string();
     let mut json_output = false;
+    let mut visual = false;
     let mut force_api = false;
     let mut no_api = false;
     let mut lock_mouse = false;
@@ -140,11 +144,10 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
                 }
             }
             "--json" => json_output = bool_flag_value("--json", inline.as_deref())?,
+            "--visual" => visual = bool_flag_value("--visual", inline.as_deref())?,
             "--api" => force_api = bool_flag_value("--api", inline.as_deref())?,
             "--no-api" => no_api = bool_flag_value("--no-api", inline.as_deref())?,
-            "--lock-mouse" => {
-                lock_mouse = bool_flag_value("--lock-mouse", inline.as_deref())?
-            }
+            "--lock-mouse" => lock_mouse = bool_flag_value("--lock-mouse", inline.as_deref())?,
             "--no-lock-mouse" => {
                 no_lock_mouse = bool_flag_value("--no-lock-mouse", inline.as_deref())?
             }
@@ -169,6 +172,7 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
         content: content.unwrap_or_default(),
         action,
         json_output,
+        visual,
         force_api,
         no_api,
         lock_mouse,
@@ -192,13 +196,7 @@ fn output(options: &Options, success: bool, code: &str, message: &str) {
 
 /// 按 Python dict 的插入顺序 success / code / message / to / action 输出，
 /// 中文直出 UTF-8（等价 json.dumps(..., ensure_ascii=False)）。
-fn dumps_result_object(
-    success: bool,
-    code: &str,
-    message: &str,
-    to: &str,
-    action: &str,
-) -> String {
+fn dumps_result_object(success: bool, code: &str, message: &str, to: &str, action: &str) -> String {
     let mut out = String::new();
     out.push('{');
     out.push_str("\"success\": ");
@@ -250,12 +248,7 @@ fn check_api_available(host: &str, port: u16) -> bool {
 }
 
 /// 通过 HTTP API 发送消息，返回解析后的 JSON 响应。
-fn send_via_api(
-    host: &str,
-    port: u16,
-    token: &str,
-    options: &Options,
-) -> Result<Json, String> {
+fn send_via_api(host: &str, port: u16, token: &str, options: &Options) -> Result<Json, String> {
     let url = format!("http://{}:{}/", host, port);
     let payload = Json::obj(vec![
         ("token", Json::str_of(token)),
@@ -272,6 +265,59 @@ fn send_via_api(
     Ok(value)
 }
 
+/// 视觉兜底模式：不用 UI Automation，改用截图 + 系统中文 OCR 定位会话与核验内容。
+fn run_visual(options: &Options) -> i32 {
+    // 两个开关都没给时保留 config.json 里的 lock_mouse_during_send 取值。
+    let lock_mouse = if options.lock_mouse {
+        Some(true)
+    } else if options.no_lock_mouse {
+        Some(false)
+    } else {
+        None
+    };
+
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let base = match crate::visual::Visual::from_config() {
+            Ok(value) => value,
+            Err(error) => {
+                return crate::wechat::SendResult::fail("VISUAL_UNAVAILABLE", error);
+            }
+        };
+        let visual = match lock_mouse {
+            Some(value) => base.with_lock_mouse(value),
+            None => base,
+        };
+        match options.action.as_str() {
+            "sendfile" => {
+                crate::visual::search_and_send_file(&visual, &options.to, &options.content)
+            }
+            "sendpic" => {
+                crate::visual::search_and_send_picture(&visual, &options.to, &options.content)
+            }
+            _ => crate::visual::search_and_send_text(&visual, &options.to, &options.content),
+        }
+    }));
+
+    match outcome {
+        Ok(result) => {
+            output(options, result.success, &result.code, &result.message);
+            if result.success {
+                0
+            } else {
+                1
+            }
+        }
+        Err(payload) => {
+            let message = format!(
+                "Skill CLI 执行异常: {}",
+                panic_payload_message(payload.as_ref())
+            );
+            output(options, false, "CLI_EXCEPTION", &message);
+            1
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
     crate::win::set_console_utf8();
 
@@ -285,6 +331,19 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+
+    if options.visual {
+        if options.force_api {
+            output(
+                &options,
+                false,
+                "INVALID_ARGUMENT",
+                "--api 与 --visual 不能同时使用",
+            );
+            return 1;
+        }
+        return run_visual(&options);
+    }
 
     let config = config::load().ok();
     let mut api_host = DEFAULT_HOST.to_string();
@@ -303,10 +362,7 @@ pub fn run(args: &[String]) -> i32 {
             // 自动模式：仅当 token 已配置且 API 在线才走队列，否则静默回退 CLI。
             api_host = cfg.host();
             api_port = cfg.port();
-            let has_token = cfg
-                .token()
-                .map(|token| !token.is_empty())
-                .unwrap_or(false);
+            let has_token = cfg.token().map(|token| !token.is_empty()).unwrap_or(false);
             if has_token && check_api_available(&api_host, api_port) {
                 use_api = true;
             }
@@ -384,12 +440,8 @@ pub fn run(args: &[String]) -> i32 {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut controller = Controller::new(lock_mouse);
         match options.action.as_str() {
-            "sendfile" => {
-                controller.search_and_send_file_result(&options.to, &options.content)
-            }
-            "sendpic" => {
-                controller.search_and_send_picture_result(&options.to, &options.content)
-            }
+            "sendfile" => controller.search_and_send_file_result(&options.to, &options.content),
+            "sendpic" => controller.search_and_send_picture_result(&options.to, &options.content),
             _ => controller.search_and_send_result(&options.to, &options.content),
         }
     }));
@@ -462,13 +514,11 @@ mod tests {
 
     #[test]
     fn rejects_unknown_arguments_and_actions() {
-        let error = parse_args(&args(&["--to", "a", "--content", "b", "--nope"]))
-            .expect_err("unknown arg");
+        let error =
+            parse_args(&args(&["--to", "a", "--content", "b", "--nope"])).expect_err("unknown arg");
         assert!(error.contains("无法识别的参数: --nope"), "{}", error);
-        let error = parse_args(&args(&[
-            "--to", "a", "--content", "b", "--action", "bad",
-        ]))
-        .expect_err("bad action");
+        let error = parse_args(&args(&["--to", "a", "--content", "b", "--action", "bad"]))
+            .expect_err("bad action");
         assert!(error.contains("取值无效: bad"), "{}", error);
     }
 
@@ -538,11 +588,7 @@ mod tests {
     fn rejects_invalid_inline_boolean_values() {
         let error = parse_args(&args(&["--to", "a", "--content", "b", "--json=maybe"]))
             .expect_err("bad json value");
-        assert!(
-            error.contains("参数 --json 取值无效: maybe"),
-            "{}",
-            error
-        );
+        assert!(error.contains("参数 --json 取值无效: maybe"), "{}", error);
         let error = parse_args(&args(&["--to", "a", "--content", "b", "--lock-mouse=2"]))
             .expect_err("bad lock value");
         assert!(error.contains("--lock-mouse"), "{}", error);

@@ -33,11 +33,7 @@ fn ensure_gdiplus() -> Result<usize, String> {
 
 fn temp_bmp_path() -> std::path::PathBuf {
     let count = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let name = format!(
-        "wechat_automation_{}_{}.bmp",
-        win::tick_ms(),
-        count
-    );
+    let name = format!("wechat_automation_{}_{}.bmp", win::tick_ms(), count);
     win::temp_dir().join(name)
 }
 
@@ -95,7 +91,10 @@ pub fn image_to_dib(path: &str) -> Result<Vec<u8>, String> {
         );
         win::GdipDisposeImage(src);
         if clone_status != 0 || clone.is_null() {
-            return Err(format!("转换图片为 24 位位图失败（GDI+ 状态码 {}）", clone_status));
+            return Err(format!(
+                "转换图片为 24 位位图失败（GDI+ 状态码 {}）",
+                clone_status
+            ));
         }
         let mut save_ok = false;
         let save_status = win::GdipSaveImageToFile(
@@ -127,6 +126,42 @@ pub fn image_to_dib(path: &str) -> Result<Vec<u8>, String> {
 
 /// Decodes any supported image and re-encodes it as PNG at dest, which is
 /// what the Python download path does with PIL (Image.open -> save(..., 'PNG')).
+/// Decodes any GDI+-supported image into top-down BGRA8 pixels (the layout
+/// that `capture::Image` and the OCR engine use).
+pub fn load_bgra(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    let (width, height) = image_size(path)?;
+    let dib = image_to_dib(path)?;
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let stride = ((width_usize * 3 + 3) / 4) * 4;
+    let expected = stride
+        .checked_mul(height_usize)
+        .ok_or_else(|| "图片尺寸过大".to_string())?;
+    if dib.len() < expected {
+        return Err(format!(
+            "图片解码数据不完整: 期望至少 {} 字节, 实际 {}",
+            expected,
+            dib.len()
+        ));
+    }
+    let mut pixels = vec![0u8; width_usize * height_usize * 4];
+    for row in 0..height_usize {
+        // GDI+ writes bottom-up BMPs: the last DIB row is the top image row.
+        let source_row = height_usize - 1 - row;
+        let src = &dib[source_row * stride..source_row * stride + width_usize * 3];
+        let dst = &mut pixels[row * width_usize * 4..(row + 1) * width_usize * 4];
+        for column in 0..width_usize {
+            let s = column * 3;
+            let d = column * 4;
+            dst[d] = src[s];
+            dst[d + 1] = src[s + 1];
+            dst[d + 2] = src[s + 2];
+            dst[d + 3] = 255;
+        }
+    }
+    Ok((width, height, pixels))
+}
+
 pub fn save_png(src: &str, dest: &str) -> Result<(), String> {
     ensure_gdiplus()?;
     let src_wide = win::wide(src);
@@ -158,4 +193,3 @@ pub fn save_png(src: &str, dest: &str) -> Result<(), String> {
     }
     Ok(())
 }
-

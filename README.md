@@ -8,9 +8,10 @@
 
 - **单文件可执行**：`target\release\wechat-automation.exe`，拷到目标机器就能跑，不需要 Python、不需要 .NET。
 - **一条命令跑起来**：`run.bat`（自动 `cargo build --release --offline` 后启动 `serve`）或 `cargo run --release -- serve`。首次启动自动生成 `config.json` 并打印随机 token，不需要手工复制模板。
-- **一个二进制五种用法**：`serve`（HTTP 服务）、`send`（命令行发送）、`monitor`（离线守护）、`doctor`（环境诊断）、`init`（生成配置）。
+- **一个二进制六种用法**：`serve`（HTTP 服务）、`send`（命令行发送）、`monitor`（离线守护）、`doctor`（环境诊断）、`ocr`（系统中文 OCR 识别，视觉模式调参用）、`init`（生成配置）。
 - **后台队列按序发送**：文本 / 图片 / 文件，两条消息之间留 `message_interval` 秒。连续发给同一个人时沿用“上一个会话还在，就跳过重新搜索”的策略，响应很快。
 - **防串群三重核验**：聊天输入框 Name、聊天区顶部标题、会话列表项选中态，任一命中才算进入正确会话；发送前再核验一次，不一致直接终止。
+- **视觉兜底模式**：微信 4.x 在部分账号上把 UI Automation 树关掉（实测 4.2.0.53 只暴露 2 个后代控件，原版只能报错）。加 `--visual` 或在 `config.json` 里设 `"visual": true` 后改用「截图 + Windows 系统中文 OCR」定位会话、核验标题、核验输入内容，仍然不会误发。
 - **没有构建脚本**：无 `build.rs`、无 vendored C、无需联网，`cargo build --offline` 可用。
 
 ## 零依赖说明
@@ -25,6 +26,9 @@
 | HTTP 服务端 | `src/http_server.rs` | Winsock TCP，一连接一线程，支持 `Content-Length` 与 chunked 请求体 |
 | HTTP 客户端 | `src/http_client.rs` | WinHTTP，用于下载图片和 WPush 通知 |
 | 图片 | `src/image.rs` | GDI+ 解码 / 编码，统一转 PNG |
+| 截图 | `src/capture.rs` | `BitBlt` + `GetDIBits` 抓屏幕 / 窗口区域，得到 BGRA 位图 |
+| 中文 OCR | `src/ocr.rs`、`src/winrt.rs` | 手写 WinRT ABI 调用系统 `Windows.Media.Ocr`（不下载模型、不依赖网络） |
+| 视觉驱动 | `src/visual.rs` | 截图 → OCR → 点击 / 粘贴；UIA 树为空时的兜底路径 |
 | 剪贴板 | `src/clipboard.rs` | `CF_UNICODETEXT` / `CF_DIB` / `CF_HDROP` |
 | 键鼠 | `src/keys.rs` | SendKeys 记号解释器 + `SendInput`（普通字符用 `KEYEVENTF_UNICODE`） |
 | MD5 | `src/md5.rs` | 图片缓存文件名 |
@@ -35,6 +39,7 @@
 - Rust 1.70+（用 rustup 安装即可，不需要额外组件）
 - 微信 PC 客户端 4.x（3.x 有回退路径，见下文）
 - 已登录的微信桌面客户端（发送动作发生在真实客户端上）
+- 视觉兜底模式（`--visual`）需要系统安装「中文(简体)」的 OCR 语言组件；Windows 10/11 中文系统一般自带。可在「设置 → 时间和语言 → 语言和区域 → 中文(简体) → 语言选项 → 可选功能」里添加「光学字符识别」。`wechat-automation doctor` 会打印 OCR 是否可用及识别语言。
 
 ## 构建
 
@@ -121,8 +126,11 @@ wechat-automation.exe send --to "文件传输助手" --content "hello" --json
 | `--json` | 以 JSON 输出结果，便于脚本调用：`{"code":"OK","message":"...","success":true}`；失败时 `success=false`，`code` 见[错误代码表](#常见错误代码表) |
 | `--api` / `--no-api` | 强制走 HTTP API / 强制直连 UIA |
 | `--lock-mouse` / `--no-lock-mouse` | 覆盖配置里的 `lock_mouse_during_send` |
+| `--visual` | 跳过 UI Automation，用「截图 + 系统中文 OCR」定位并发送（微信 4.x 空 UIA 树时使用） |
 
 不指定 `--api` / `--no-api` 时是自动模式：找到一个带 `token` 的配置文件，且 `GET /health` 在 1 秒内返回 healthy，就把消息 POST 给本地服务入队；否则直接通过 UIA 发送（CLI 直连模式）。
+
+加 `--visual` 时完全绕开 UI Automation：把微信窗口切到前台 → `Ctrl+F` → 粘贴名称 → 截图 + OCR 找**逐字匹配**的搜索结果（找不到就退化为相似度匹配）→ 点击 → OCR 核验顶部会话标题 → 粘贴内容 → OCR 核验输入框里确有内容 → 回车发送。每一步都有日志，任何一步核验不过就中止，不会把内容发到错误会话。适合微信 4.x 空 UIA 树的环境（见下文实测记录）。
 
 ### monitor：离线守护
 
@@ -143,6 +151,18 @@ wechat-automation.exe doctor win 微信 4 200   :: 按名称或类名子串定�
 ```
 
 `doctor` 只读：不点击、不输入、不改变微信状态，可以随时在出问题的机器上跑。UI 自动化找不到控件时，先看它。
+
+### ocr：视觉识别与排障（新增子命令）
+
+```bat
+wechat-automation.exe ocr                     :: 识别整个微信窗口文字，打印屏幕坐标
+wechat-automation.exe ocr --lines             :: 同时打印每个词的坐标（调视觉参数用）
+wechat-automation.exe ocr --region 0,94,373,800   :: 只识别窗口内某块区域（x,y,w,h，窗口内像素）
+wechat-automation.exe ocr --image shot.png --scale 3   :: 识别本地图片
+wechat-automation.exe ocr --window --json     :: JSON 输出，便于脚本处理
+```
+
+`--scale` 默认 4：先把图片双三次放大再 OCR，中文小字识别率明显更好（实测 6 倍反而变差）。输出里的坐标是**屏幕绝对像素**，可以直接拿去点。
 
 ## HTTP API
 
@@ -243,6 +263,8 @@ cmd.exe 的引号转义很麻烦，建议把请求体存成 `payload.json`，用
 | `port` | int | `8808` | 监听端口 |
 | `message_interval` | number | `1` | 队列里两条消息之间的间隔（秒） |
 | `lock_mouse_during_send` | bool | `false` | 发送期间锁定鼠标，避免误操作打断点击和粘贴 |
+| `visual` | bool | `false` | 队列默认使用视觉兜底模式（截图 + 系统 OCR）代替 UI Automation；`send --visual` 可临时覆盖 |
+| `ocr_scale` | number | `4` | 视觉模式 OCR 前的放大倍数（1-6）：越小越快，越大越准 |
 | `log_level` | string | `"INFO"` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 | `log_file` | string | `"wechat_automation.log"` | 日志文件名；相对路径相对配置文件所在目录，绝对路径原样使用 |
 | `monitor_interval` | number | `0` | 守护检查间隔（秒），`0` 关闭 |
@@ -289,6 +311,10 @@ wechat-automation/
    ├─ keys.rs              # SendKeys 记号解释器 + SendInput
    ├─ clipboard.rs         # 剪贴板读写（文本 / DIB / 文件）
    ├─ image.rs             # GDI+ 图片解码与编码、下载缓存
+   ├─ capture.rs           # BitBlt 截图（屏幕 / 窗口区域）
+   ├─ winrt.rs             # 手写 WinRT（HSTRING / RoGetActivationFactory / COM 指针）
+   ├─ ocr.rs               # 系统中文 OCR（Windows.Media.Ocr）
+   ├─ visual.rs            # 视觉兜底：截图 + OCR 驱动的搜索 / 核验 / 发送
    ├─ http_server.rs       # Winsock HTTP 服务端
    ├─ http_client.rs       # WinHTTP 客户端
    ├─ json.rs              # JSON 解析与序列化
@@ -317,6 +343,7 @@ wechat-automation/
 10. **健壮性**：HTTP 服务端有请求行 / 头 / 体上限（8 KiB / 64 KiB / 8 MiB）、30 秒 socket 超时、128 并发连接上限；`monitor` 子进程加入 Job Object，父进程异常退出时一并结束；注册控制台 Ctrl+C 处理，退出前停止队列。
 11. **SendKeys 花括号转义修正**：Python 版把文本里的 `{` / `}` 替换成 `{{` / `}}`（对 `uiautomation.SendKeys` 其实非法），Rust 版改用正确的 `{{}` / `{}}`，含花括号的文本不再报错。
 12. **panic 兜底**：发送 / 搜索 / 下载 / 路径解析入口都用 `catch_unwind` 包住（等价于 Python 的 `try/except`），分别返回 `SEND_TEXT_ERROR` / `SEND_IMAGE_ERROR` / `SEND_FILE_ERROR` / `CONTACT_SEARCH_ERROR` / `SESSION_ACTIVATE_ERROR` / `IMAGE_DOWNLOAD_ERROR` / `LOCAL_FILE_PATH_ERROR`；发送锁在 unwind 时也会解除 `BlockInput`，不会把鼠标锁死。
+13. **视觉兜底模式（原版没有的新能力）**：微信 4.2 在部分账号上 UIA 树只有 2 个后代控件，原版只能报错。Rust 版新增 `--visual` / `config.json` 的 `visual`：`BitBlt` 截屏 + `Windows.Media.Ocr`（系统自带中文识别，零下载）+ `SendInput` 驱动完成搜索、标题核验、输入核验和发送；OCR 前 4 倍双三次放大，标题用相似度（阈值 0.7）容忍形近字。
 
 ## 微信版本兼容与 doctor 排错
 
@@ -345,6 +372,7 @@ wechat-automation/
 
 应对建议：
 
+- 无法改变微信账号的无障碍状态时，用 `send --visual`，或在 `config.json` 里设 `"visual": true` 让服务端队列也走视觉兜底。这条路径已在这台机器上完成端到端发送验证（搜索「文件传输助手」→ 核验标题 → 粘贴 → 核验输入框 → 回车，截图确认绿色气泡出现）。
 - 新机器上手先跑 `doctor counts`，确认微信窗口有正常数量的后代再部署。
 - 精简版 / Ghost 版 Windows 如果没启用 UI 自动化，需要先启动一次 Windows「讲述人」来激活辅助功能（原版的报错文案也是这么提示的）。
 - 升级或降级微信版本后，重跑 `doctor wx` 确认控件特征没变。
@@ -362,6 +390,10 @@ wechat-automation/
 | `TARGET_VERIFY_FAILED` | 搜索后核验目标失败 | 没有完全匹配的会话，出于安全直接放弃，未发送任何内容 |
 | `TARGET_MISMATCH_ABORT` | 防串群终极拦截 | 已进入的会话与目标不一致，紧急终止发送。检查是否有人同时在操作微信 |
 | `CHAT_INPUT_NOT_FOUND` | 找不到聊天输入框 | 没有真正进入会话，或输入框结构变化 |
+| `VISUAL_UNAVAILABLE` | 视觉模式不可用 | 无法绑定微信窗口（被最小化 / 前台切换失败）或 OCR 初始化失败；先跑 `doctor` 看 OCR 状态 |
+| `WINDOW_NOT_FOREGROUND` | 微信窗口不在前台 | 有人同时操作电脑或前台被抢走；视觉模式宁可中止，也不把内容打到别的窗口 |
+| `OCR_UNAVAILABLE` | 系统 OCR 不可用 | 未安装中文 OCR 语言组件；`doctor` 会给出提示 |
+| `INPUT_NOT_CONFIRMED` | 输入框内容核验失败 | 粘贴后 OCR 没在输入框里读到预期文字；可能是输入法 / 焦点问题，未发送 |
 | `CLIPBOARD_TEXT_FAILED` | 写剪贴板失败 | 剪贴板被其它程序占用；内容含中文时无法退化成逐字输入，只能失败 |
 | `IMAGE_DOWNLOAD_FAILED` | 图片下载或解码失败 | URL 失效、返回的不是图片、网络问题（WinHTTP） |
 | `IMAGE_CLIPBOARD_FAILED` | 图片写入剪贴板失败 | 图片格式不受支持、剪贴板被占用 |
@@ -378,6 +410,7 @@ wechat-automation/
 - **粘贴代替逐字输入**：文本先写剪贴板再 `Ctrl+V`，不逐字模拟按键。中文和长文本不会丢字，速度也快得多；写完会回读校验长度，不一致就重试。
 - **防串群三重核验**：点开搜索结果后、粘贴之前，分别检查（1）聊天输入框的 Name、（2）聊天区顶部标题、（3）会话列表项是否处于选中态，任一命中才算进对了会话；发送前还有一次终极核验，不一致就以 `TARGET_MISMATCH_ABORT` 紧急终止。
 - **不发给未完全匹配的会话**：搜索结果里没有与 `--to` / `to` 完全一致的名称时，宁可不发（`CONTACT_NOT_FOUND` / `TARGET_VERIFY_FAILED`），绝不发给“最像”的那个。
+- **视觉模式同样先核验再发送**：`--visual` 不依赖 UIA，但会 OCR 会话标题做核验；搜索没有逐字匹配时会退化为相似度匹配，点开后再用标题核验拦截错点，仍然不发送（`CONTACT_NOT_FOUND` / `TARGET_VERIFY_FAILED`）。
 - **API 默认只监听本机**：默认 `127.0.0.1`。改成 `0.0.0.0` 之前请确认防火墙和 token 强度，接口没有限流。
 - **发送会占用鼠标键盘**：会自动移动鼠标点击搜索框和输入框；`lock_mouse_during_send` 可以减少误操作打断。
 

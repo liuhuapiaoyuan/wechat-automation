@@ -55,6 +55,13 @@ pub fn run() -> i32 {
         config.message_interval(),
         Some(config.lock_mouse_during_send()),
     ));
+    if config.visual() {
+        queue.set_visual(true);
+        log_info!(
+            TARGET,
+            "已启用视觉兜底模式（截图 + 系统 OCR），将不使用 UI Automation"
+        );
+    }
     queue.start();
     log_info!(TARGET, "消息队列已启动");
 
@@ -163,7 +170,10 @@ fn assign_monitor_to_job(child: Option<&Child>) -> Option<win::HANDLE> {
     if win::assign_process_to_job(job, child.as_raw_handle() as win::HANDLE) {
         Some(job)
     } else {
-        log_warn!(TARGET, "无法把监控进程加入 Job Object（关闭服务时需手动结束）");
+        log_warn!(
+            TARGET,
+            "无法把监控进程加入 Job Object（关闭服务时需手动结束）"
+        );
         win::close_handle(job);
         None
     }
@@ -448,7 +458,10 @@ mod tests {
         let cases: Vec<(&str, &str)> = vec![
             ("{}", "缺少必需字段: token"),
             (r#"{"token": "t"}"#, "缺少必需字段: action"),
-            (r#"{"token": "t", "action": "sendtext"}"#, "缺少必需字段: to"),
+            (
+                r#"{"token": "t", "action": "sendtext"}"#,
+                "缺少必需字段: to",
+            ),
             (
                 r#"{"token": "t", "action": "sendtext", "to": ["a"]}"#,
                 "缺少必需字段: content",

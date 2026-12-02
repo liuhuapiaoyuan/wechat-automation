@@ -6,7 +6,9 @@
 
 use crate::uia;
 use crate::util;
+use crate::visual::Visual;
 use crate::wechat::Controller;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -73,6 +75,8 @@ pub struct MessageQueue {
     shared: Arc<Shared>,
     message_interval: f64,
     lock_mouse_during_send: Option<bool>,
+    /// 视觉兜底模式：UIA 不可用（如微信 4.x 空 UI 树）时改用截图 + 系统 OCR。
+    visual: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -90,8 +94,18 @@ impl MessageQueue {
             }),
             message_interval,
             lock_mouse_during_send,
+            visual: AtomicBool::new(false),
             worker: Mutex::new(None),
         }
+    }
+
+    /// 开关视觉兜底模式。对 Arc<MessageQueue> 也可调用（内部用原子变量）。
+    pub fn set_visual(&self, value: bool) {
+        self.visual.store(value, Ordering::SeqCst);
+    }
+
+    pub fn visual_enabled(&self) -> bool {
+        self.visual.load(Ordering::SeqCst)
     }
 
     /// 启动后台处理线程。
@@ -118,10 +132,11 @@ impl MessageQueue {
         let shared = Arc::clone(&self.shared);
         let interval = self.message_interval;
         let lock_mouse = self.lock_mouse_during_send;
+        let visual_mode = self.visual_enabled();
         let handle = thread::Builder::new()
             .name("message-queue".to_string())
             .spawn(move || {
-                process_queue(&shared, interval, lock_mouse);
+                process_queue(&shared, interval, lock_mouse, visual_mode);
             });
 
         match handle {
@@ -180,7 +195,10 @@ impl MessageQueue {
                 Err(poisoned) => poisoned.into_inner(),
             };
             if timed_out {
-                log_warn!(TARGET, "消息队列处理线程 5 秒内未退出，放弃等待（进程退出时一并结束）");
+                log_warn!(
+                    TARGET,
+                    "消息队列处理线程 5 秒内未退出，放弃等待（进程退出时一并结束）"
+                );
             } else if let Some(handle) = slot.take() {
                 let _ = handle.join();
             }
@@ -344,7 +362,74 @@ fn deliver(controller: &mut Controller, message: &Message, skip_search: bool) ->
     (false, false)
 }
 
-fn process_queue(shared: &Shared, message_interval: f64, lock_mouse: Option<bool>) {
+/// 视觉兜底模式的单条发送：先（必要时）视觉搜索并核验会话，再发送。
+fn deliver_visual(visual: &Visual, message: &Message, skip_search: bool) -> (bool, bool) {
+    let contact = message.to.as_str();
+    let content = message.content.as_str();
+    let action = message.action;
+
+    let mut located = false;
+    if skip_search {
+        log_info!(TARGET, "复用当前会话，跳过联系人搜索: 接收者={}", contact);
+        let verify = visual.verify_title(contact);
+        if verify.success {
+            located = true;
+        } else {
+            // 期间用户可能切换了会话（或窗口被改动），这时不能硬发；
+            // 降级为完整搜索流程重新定位，避免把消息留在错误会话里。
+            log_warn!(
+                TARGET,
+                "复用会话核验失败，改为重新搜索: 接收者={}, code={}",
+                contact,
+                verify.code
+            );
+        }
+    }
+    if !located {
+        let search_result = visual.search_contact(contact);
+        if !search_result.success {
+            log_error!(
+                TARGET,
+                "搜索联系人失败: 接收者={}, code={}",
+                contact,
+                search_result.code
+            );
+            return (false, false);
+        }
+    }
+
+    let send_result = match action {
+        Action::SendFile => visual.send_file(content),
+        Action::SendPic => visual.send_picture(content),
+        Action::SendText => visual.send_text(content),
+    };
+
+    if send_result.success {
+        log_info!(
+            TARGET,
+            "消息发送成功: 接收者={}, action={}",
+            contact,
+            action.as_str()
+        );
+        return (true, true);
+    }
+
+    log_error!(
+        TARGET,
+        "消息发送失败: 接收者={}, action={}, code={}",
+        contact,
+        action.as_str(),
+        send_result.code
+    );
+    (false, false)
+}
+
+fn process_queue(
+    shared: &Shared,
+    message_interval: f64,
+    lock_mouse: Option<bool>,
+    visual_mode: bool,
+) {
     log_info!(TARGET, "消息处理线程开始运行");
 
     // Python 用 auto.UIAutomationInitializerInThread() 在子线程初始化 COM。
@@ -352,6 +437,8 @@ fn process_queue(shared: &Shared, message_interval: f64, lock_mouse: Option<bool
     // 控制器延迟创建，并放进 catch_unwind：UIA 初始化异常不能悄悄杀死
     // 工作线程（Python 里创建失败会被外层 try/except 捕获后继续循环）。
     let mut controller: Option<Controller> = None;
+    // 视觉兜底模式同样延迟创建：UIA 树为空时构造 Visual（截图 + OCR）。
+    let mut visual: Option<Visual> = None;
 
     let mut last_contact: Option<String> = None;
     let mut session_contact: Option<String> = None;
@@ -376,6 +463,24 @@ fn process_queue(shared: &Shared, message_interval: f64, lock_mouse: Option<bool
         let skip_search = session_contact.as_deref() == Some(contact.as_str());
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if visual_mode {
+                if visual.is_none() {
+                    match Visual::from_config() {
+                        Ok(value) => {
+                            visual = Some(value);
+                            log_info!(TARGET, "视觉兜底模式已就绪（截图 + 系统 OCR）");
+                        }
+                        Err(error) => {
+                            log_error!(TARGET, "视觉兜底模式不可用: {}", error);
+                            return (false, false);
+                        }
+                    }
+                }
+                return match visual.as_ref() {
+                    Some(visual) => deliver_visual(visual, &message, skip_search),
+                    None => (false, false),
+                };
+            }
             if controller.is_none() {
                 controller = Some(Controller::new(lock_mouse));
                 log_info!(TARGET, "微信控制器已在线程中初始化");

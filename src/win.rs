@@ -11,6 +11,9 @@ use std::path::PathBuf;
 pub type BOOL = i32;
 pub type HWND = isize;
 pub type HDESK = isize;
+pub type HDC = isize;
+pub type HBITMAP = isize;
+pub type HGDIOBJ = isize;
 pub type HANDLE = *mut c_void;
 pub type HINTERNET = *mut c_void;
 pub type SOCKET = usize;
@@ -39,7 +42,12 @@ pub struct RECT {
 
 impl RECT {
     pub fn new(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
-        RECT { left, top, right, bottom }
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
     pub fn width(&self) -> i32 {
         self.right - self.left
@@ -76,26 +84,51 @@ pub struct GUID {
 
 impl GUID {
     pub const fn new(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> GUID {
-        GUID { data1, data2, data3, data4 }
+        GUID {
+            data1,
+            data2,
+            data3,
+            data4,
+        }
     }
 }
 
 // CLSID_CUIAutomation {FF48DBA4-60EF-4201-AA87-54103EEF594E}
-pub const CLSID_CUIAUTOMATION: GUID =
-    GUID::new(0xFF48DBA4, 0x60EF, 0x4201, [0xAA, 0x87, 0x54, 0x10, 0x3E, 0xEF, 0x59, 0x4E]);
-pub const IID_IUNKNOWN: GUID =
-    GUID::new(0x00000000, 0x0000, 0x0000, [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46]);
+pub const CLSID_CUIAUTOMATION: GUID = GUID::new(
+    0xFF48DBA4,
+    0x60EF,
+    0x4201,
+    [0xAA, 0x87, 0x54, 0x10, 0x3E, 0xEF, 0x59, 0x4E],
+);
+pub const IID_IUNKNOWN: GUID = GUID::new(
+    0x00000000,
+    0x0000,
+    0x0000,
+    [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+);
 // IID_IUIAutomation {30CBE57D-D9D0-452A-AB13-7AC5AC4825EE} (UIAutomationClient.h:15122)
-pub const IID_IUIAUTOMATION: GUID =
-    GUID::new(0x30CBE57D, 0xD9D0, 0x452A, [0xAB, 0x13, 0x7A, 0xC5, 0xAC, 0x48, 0x25, 0xEE]);
+pub const IID_IUIAUTOMATION: GUID = GUID::new(
+    0x30CBE57D,
+    0xD9D0,
+    0x452A,
+    [0xAB, 0x13, 0x7A, 0xC5, 0xAC, 0x48, 0x25, 0xEE],
+);
 
 // BMP encoder CLSID {557CF400-1A04-11D3-9A73-0000F81EF32E}
-pub const CLSID_BMP_ENCODER: GUID =
-    GUID::new(0x557CF400, 0x1A04, 0x11D3, [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E]);
+pub const CLSID_BMP_ENCODER: GUID = GUID::new(
+    0x557CF400,
+    0x1A04,
+    0x11D3,
+    [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
+);
 
 // PNG encoder CLSID {557CF406-1A04-11D3-9A73-0000F81EF32E}
-pub const CLSID_PNG_ENCODER: GUID =
-    GUID::new(0x557CF406, 0x1A04, 0x11D3, [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E]);
+pub const CLSID_PNG_ENCODER: GUID = GUID::new(
+    0x557CF406,
+    0x1A04,
+    0x11D3,
+    [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E],
+);
 
 /// VARIANT used by IUIAutomation::CreatePropertyCondition (x64 layout, 24 bytes).
 #[repr(C)]
@@ -116,7 +149,13 @@ pub const VT_UNKNOWN: u16 = 13;
 
 impl VARIANT {
     pub const fn empty() -> VARIANT {
-        VARIANT { vt: VT_EMPTY, r1: 0, r2: 0, r3: 0, data: [0, 0] }
+        VARIANT {
+            vt: VT_EMPTY,
+            r1: 0,
+            r2: 0,
+            r3: 0,
+            data: [0, 0],
+        }
     }
     pub fn i4(value: i32) -> VARIANT {
         let mut v = VARIANT::empty();
@@ -475,7 +514,11 @@ pub const PIXEL_FORMAT_24BPP_RGB: i32 = 0x00021808;
 
 #[link(name = "gdiplus")]
 extern "system" {
-    pub fn GdiplusStartup(token: *mut usize, input: *const GdiplusStartupInput, output: *mut c_void) -> i32;
+    pub fn GdiplusStartup(
+        token: *mut usize,
+        input: *const GdiplusStartupInput,
+        output: *mut c_void,
+    ) -> i32;
     pub fn GdiplusShutdown(token: usize);
     pub fn GdipCreateBitmapFromFile(filename: *const u16, bitmap: *mut *mut c_void) -> i32;
     pub fn GdipCloneBitmapAreaI(
@@ -622,7 +665,9 @@ pub fn activate_window(hwnd: HWND) -> bool {
             if foreground_thread != 0 && foreground_thread != current_thread {
                 attached_foreground = AttachThreadInput(current_thread, foreground_thread, 1) != 0;
             }
-            if target_thread != 0 && target_thread != current_thread && target_thread != foreground_thread
+            if target_thread != 0
+                && target_thread != current_thread
+                && target_thread != foreground_thread
             {
                 attached_target = AttachThreadInput(current_thread, target_thread, 1) != 0;
             }
@@ -685,9 +730,7 @@ pub fn send_unicode_char(c: char) -> bool {
         },
     };
     let arr = [down, up];
-    unsafe {
-        SendInput(2, arr.as_ptr(), std::mem::size_of::<INPUT>() as i32) == 2
-    }
+    unsafe { SendInput(2, arr.as_ptr(), std::mem::size_of::<INPUT>() as i32) == 2 }
 }
 
 pub fn keybd_event_vk(vk: u8, scan: u8, flags: u32) {
@@ -700,7 +743,11 @@ pub fn map_virtual_key(code: u32) -> u32 {
 
 pub fn click_at(x: i32, y: i32, wait_secs: f64) {
     let (w, h) = screen_size();
-    let (w, h) = if w <= 0 || h <= 0 { (1920, 1080) } else { (w, h) };
+    let (w, h) = if w <= 0 || h <= 0 {
+        (1920, 1080)
+    } else {
+        (w, h)
+    };
     let nx = (x as i64 * 65535 / w as i64) as u32;
     let ny = (y as i64 * 65535 / h as i64) as u32;
     set_cursor_pos(x, y);
@@ -966,12 +1013,7 @@ pub const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x00000002;
 
 #[link(name = "bcrypt")]
 extern "system" {
-    pub fn BCryptGenRandom(
-        algorithm: HANDLE,
-        buffer: *mut u8,
-        buffer_len: u32,
-        flags: u32,
-    ) -> i32;
+    pub fn BCryptGenRandom(algorithm: HANDLE, buffer: *mut u8, buffer_len: u32, flags: u32) -> i32;
 }
 
 /// Fills the buffer with cryptographically secure random bytes.
@@ -987,4 +1029,224 @@ pub fn random_bytes(buffer: &mut [u8]) -> bool {
             BCRYPT_USE_SYSTEM_PREFERRED_RNG,
         ) >= 0
     }
+}
+
+// ---------------------------------------------------------------------------
+// window enumeration + screen capture (visual RPA fallback, OCR input)
+// ---------------------------------------------------------------------------
+
+/// DWMWA_EXTENDED_FRAME_BOUNDS: visible window bounds without the invisible
+/// DWM resize border (plain GetWindowRect adds ~7px of shadow on Win10/11).
+pub const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+pub const SRCCOPY: u32 = 0x00CC0020;
+pub const DIB_RGB_COLORS: u32 = 0;
+pub const BI_RGB: u32 = 0;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct BITMAPINFOHEADER {
+    pub biSize: u32,
+    pub biWidth: i32,
+    pub biHeight: i32,
+    pub biPlanes: u16,
+    pub biBitCount: u16,
+    pub biCompression: u32,
+    pub biSizeImage: u32,
+    pub biXPelsPerMeter: i32,
+    pub biYPelsPerMeter: i32,
+    pub biClrUsed: u32,
+    pub biClrImportant: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct RGBQUAD {
+    pub rgbBlue: u8,
+    pub rgbGreen: u8,
+    pub rgbRed: u8,
+    pub rgbReserved: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct BITMAPINFO {
+    pub bmiHeader: BITMAPINFOHEADER,
+    pub bmiColors: [RGBQUAD; 1],
+}
+
+pub type WNDENUMPROC = Option<unsafe extern "system" fn(hwnd: HWND, lparam: isize) -> BOOL>;
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
+    pub fn GetDC(hwnd: HWND) -> HDC;
+    pub fn ReleaseDC(hwnd: HWND, dc: HDC) -> i32;
+    pub fn GetClassNameW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
+    pub fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max: i32) -> i32;
+    pub fn EnumWindows(cb: WNDENUMPROC, lparam: isize) -> BOOL;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    pub fn DwmGetWindowAttribute(hwnd: HWND, attr: u32, value: *mut c_void, size: u32) -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn CreateCompatibleDC(dc: HDC) -> HDC;
+    pub fn CreateCompatibleBitmap(dc: HDC, width: i32, height: i32) -> HBITMAP;
+    pub fn SelectObject(dc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
+    pub fn DeleteObject(obj: HGDIOBJ) -> BOOL;
+    pub fn DeleteDC(dc: HDC) -> BOOL;
+    pub fn BitBlt(
+        dst: HDC,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        src: HDC,
+        sx: i32,
+        sy: i32,
+        rop: u32,
+    ) -> BOOL;
+    pub fn GetDIBits(
+        dc: HDC,
+        bitmap: HBITMAP,
+        start: u32,
+        lines: u32,
+        bits: *mut c_void,
+        info: *mut BITMAPINFO,
+        usage: u32,
+    ) -> i32;
+}
+
+fn read_window_string(hwnd: HWND, class_name: bool) -> String {
+    let mut buf = vec![0u16; 512];
+    let len = unsafe {
+        if class_name {
+            GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32)
+        } else {
+            GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32)
+        }
+    };
+    if len <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
+pub fn window_class_name(hwnd: HWND) -> String {
+    read_window_string(hwnd, true)
+}
+
+pub fn window_text(hwnd: HWND) -> String {
+    read_window_string(hwnd, false)
+}
+
+/// Visible window bounds in screen physical pixels.
+pub fn window_rect(hwnd: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    if hr >= 0 && !rect.empty() {
+        return Some(rect);
+    }
+    let ok = unsafe { GetWindowRect(hwnd, &mut rect) };
+    if ok != 0 && !rect.empty() {
+        Some(rect)
+    } else {
+        None
+    }
+}
+
+struct WindowEntry {
+    hwnd: HWND,
+    class: String,
+    title: String,
+    visible: bool,
+}
+
+unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: isize) -> BOOL {
+    let out = &mut *(lparam as *mut Vec<WindowEntry>);
+    let class = window_class_name(hwnd);
+    let title = window_text(hwnd);
+    if title.is_empty() && class.is_empty() {
+        return TRUE;
+    }
+    out.push(WindowEntry {
+        hwnd,
+        class,
+        title,
+        visible: IsWindowVisible(hwnd) != 0,
+    });
+    TRUE
+}
+
+/// 是否是可见窗口（视觉模式会先把隐藏的微信主窗口显示出来）。
+pub fn is_window_visible(hwnd: HWND) -> bool {
+    hwnd != 0 && unsafe { IsWindowVisible(hwnd) != 0 }
+}
+
+/// Locates the WeChat main window without UI Automation (WeChat 4.x with an
+/// empty accessibility tree still exposes a normal top-level window).
+///
+/// Priority: Qt window titled 微信 (WeChat 4.x) -> WeChatMainWndForPC (3.x) ->
+/// any visible window titled 微信.
+pub fn find_wechat_window() -> Option<HWND> {
+    let mut list: Vec<WindowEntry> = Vec::new();
+    let ptr = &mut list as *mut Vec<WindowEntry> as isize;
+    unsafe {
+        EnumWindows(Some(enum_windows_cb), ptr);
+    }
+    // 先找可见窗口。
+    for entry in &list {
+        if entry.visible && entry.class.starts_with("Qt") && entry.title == "微信" {
+            return Some(entry.hwnd);
+        }
+    }
+    for entry in &list {
+        if entry.visible && entry.class == "WeChatMainWndForPC" {
+            return Some(entry.hwnd);
+        }
+    }
+    for entry in &list {
+        if entry.visible && entry.title == "微信" {
+            return Some(entry.hwnd);
+        }
+    }
+    // 再接受被最小化到托盘 / 被隐藏的主窗口：调用方会用 ShowWindow 唤醒它。
+    // 注意 Qt51514QWindowToolSaveBits 之类的隐藏辅助窗口标题是 "Weixin" 而不是
+    // "微信"，所以这里不会误选。
+    for entry in &list {
+        if entry.class.starts_with("Qt") && entry.title == "微信" {
+            return Some(entry.hwnd);
+        }
+    }
+    for entry in &list {
+        if entry.class == "WeChatMainWndForPC" {
+            return Some(entry.hwnd);
+        }
+    }
+    for entry in &list {
+        if entry.title == "微信" && !entry.class.starts_with("Qt") {
+            return Some(entry.hwnd);
+        }
+    }
+    None
+}
+
+/// Clicks at the current cursor position (the caller moves the cursor first).
+pub fn click_here(wait_secs: f64) {
+    unsafe {
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        crate::util::sleep(0.05);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+    }
+    crate::util::sleep(wait_secs);
 }

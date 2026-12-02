@@ -11,8 +11,9 @@ mod log;
 
 mod app;
 mod bootstrap;
-mod clipboard;
+mod capture;
 mod cli;
+mod clipboard;
 mod config;
 mod doctor;
 mod http_client;
@@ -22,12 +23,15 @@ mod json;
 mod keys;
 mod md5;
 mod monitor;
+mod ocr;
 mod queue;
 mod uia;
 mod uia_gen;
 mod util;
+mod visual;
 mod wechat;
 mod win;
+mod winrt;
 
 fn usage() {
     println!("微信自动化服务 (Rust 零依赖版)");
@@ -36,15 +40,17 @@ fn usage() {
     println!();
     println!("子命令:");
     println!("  serve     启动 HTTP API 服务（默认）");
-    println!("  send      命令行发送消息（等价于 skill_cli.py）");
+    println!("  send      命令行发送消息（等价于 skill_cli.py），加 --visual 走视觉兜底");
     println!("  monitor   微信掉线监控（等价于 monitor.py）");
     println!("  doctor    只读诊断：打印 UI Automation 树，排查找不到微信控件的问题");
+    println!("  ocr       视觉兜底：用系统中文 OCR 识别微信窗口/图片文字（调参与排障）");
     println!("  init      生成 config.json（随机 token），可加 --force / --port / --path");
     println!();
     println!("示例:");
     println!("  wechat-automation serve");
     println!("  wechat-automation send --to 文件传输助手 --content 你好 --json");
     println!("  wechat-automation doctor windows");
+    println!("  wechat-automation ocr --window --lines");
     println!("  wechat-automation init --port 8808");
 }
 
@@ -57,10 +63,7 @@ fn main() {
     win::enable_dpi_awareness();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = args
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "serve".to_string());
+    let command = args.first().cloned().unwrap_or_else(|| "serve".to_string());
     let rest: Vec<String> = if args.is_empty() {
         Vec::new()
     } else {
@@ -73,6 +76,7 @@ fn main() {
         "monitor" => monitor::run(),
         "doctor" => doctor::run(&rest),
         "send" => cli::run(&rest),
+        "ocr" => visual::run_ocr_cli(&rest),
         "-h" | "--help" | "help" => {
             usage();
             0
@@ -80,7 +84,7 @@ fn main() {
         other if other.starts_with('-') => cli::run(&args),
         other => {
             eprintln!("未知子命令: {}", other);
-            eprintln!("可用子命令: serve | send | monitor | doctor | init");
+            eprintln!("可用子命令: serve | send | monitor | doctor | ocr | init");
             2
         }
     };

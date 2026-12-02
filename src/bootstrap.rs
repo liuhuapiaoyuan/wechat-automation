@@ -120,6 +120,8 @@ pub fn config_body(token: &str, port: u16) -> String {
     out.push_str(&format!("  \"port\": {},\n", port));
     out.push_str("  \"message_interval\": 1,\n");
     out.push_str("  \"lock_mouse_during_send\": false,\n");
+    out.push_str("  \"visual\": false,\n");
+    out.push_str("  \"ocr_scale\": 4,\n");
     out.push_str("  \"log_level\": \"INFO\",\n");
     out.push_str("  \"log_file\": \"wechat_automation.log\",\n");
     out.push_str("  \"monitor_interval\": 0,\n");
@@ -273,12 +275,20 @@ mod tests {
             Json::Obj(items) => items,
             other => panic!("expected object, got {:?}", other),
         };
-        let get = |key: &str| object.iter().find(|(name, _)| name == key).map(|(_, value)| value);
+        let get = |key: &str| {
+            object
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value)
+        };
         assert!(matches!(get("token"), Some(Json::Str(text)) if text == "abc123"));
         assert!(matches!(get("host"), Some(Json::Str(text)) if text == "127.0.0.1"));
         assert!(matches!(get("port"), Some(Json::Int(9000))));
         assert!(matches!(get("message_interval"), Some(Json::Int(1))));
-        assert!(matches!(get("lock_mouse_during_send"), Some(Json::Bool(false))));
+        assert!(matches!(
+            get("lock_mouse_during_send"),
+            Some(Json::Bool(false))
+        ));
         assert!(matches!(get("monitor_interval"), Some(Json::Int(0))));
         assert!(matches!(get("wpush"), Some(Json::Obj(_))));
     }
@@ -300,11 +310,18 @@ mod tests {
         let path = dir.join("config.json");
         let _ = std::fs::remove_dir_all(&dir);
 
-        let token = write_config(&path, 8808, false).expect("first write").expect("token");
+        let token = write_config(&path, 8808, false)
+            .expect("first write")
+            .expect("token");
         assert!(path.is_file());
-        assert_eq!(write_config(&path, 8808, false).expect("second write"), None);
+        assert_eq!(
+            write_config(&path, 8808, false).expect("second write"),
+            None
+        );
 
-        let forced = write_config(&path, 9100, true).expect("forced write").expect("token");
+        let forced = write_config(&path, 9100, true)
+            .expect("forced write")
+            .expect("token");
         assert_ne!(token, forced);
         let loaded = config::load_from(&path).expect("load forced config");
         assert_eq!(loaded.port(), 9100);
