@@ -65,7 +65,10 @@ impl Url {
             }
             _ => (authority, None),
         };
-        let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
+        let host = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
         let mut port = if secure { 443u16 } else { 80u16 };
         if let Some(text) = port_text {
             if !text.is_empty() {
@@ -134,6 +137,7 @@ fn request(
     url: &str,
     body: Option<&[u8]>,
     content_type: Option<&str>,
+    extra_headers: &[(&str, &str)],
     timeout_secs: u32,
     user_agent: Option<&str>,
 ) -> Result<Response, String> {
@@ -160,9 +164,17 @@ fn request(
         win::WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout);
 
         let host = win::wide(&parsed.host);
-        let connect = Handle(win::WinHttpConnect(session.0, host.as_ptr(), parsed.port, 0));
+        let connect = Handle(win::WinHttpConnect(
+            session.0,
+            host.as_ptr(),
+            parsed.port,
+            0,
+        ));
         if connect.0.is_null() {
-            return Err(format!("WinHttpConnect 失败: {}:{}", parsed.host, parsed.port));
+            return Err(format!(
+                "WinHttpConnect 失败: {}:{}",
+                parsed.host, parsed.port
+            ));
         }
         let verb = win::wide(method);
         let object = win::wide(&parsed.object);
@@ -189,10 +201,18 @@ fn request(
             &mut policy as *mut u32 as *mut c_void,
             4,
         );
-        let mut headers_wide: Vec<u16> = Vec::new();
+        let mut header_text = String::new();
         if let Some(value) = content_type {
-            headers_wide = win::wide(&format!("Content-Type: {}\r\n", value));
+            header_text.push_str(&format!("Content-Type: {}\r\n", value));
         }
+        for (name, value) in extra_headers {
+            header_text.push_str(&format!("{}: {}\r\n", name, value));
+        }
+        let headers_wide: Vec<u16> = if header_text.is_empty() {
+            Vec::new()
+        } else {
+            win::wide(&header_text)
+        };
         let (header_ptr, header_len) = if headers_wide.is_empty() {
             (std::ptr::null(), 0u32)
         } else {
@@ -212,10 +232,16 @@ fn request(
             0,
         );
         if ok == 0 {
-            return Err(format!("WinHttpSendRequest 失败 (错误码 {})", win::last_error()));
+            return Err(format!(
+                "WinHttpSendRequest 失败 (错误码 {})",
+                win::last_error()
+            ));
         }
         if win::WinHttpReceiveResponse(request_handle.0, std::ptr::null_mut()) == 0 {
-            return Err(format!("WinHttpReceiveResponse 失败 (错误码 {})", win::last_error()));
+            return Err(format!(
+                "WinHttpReceiveResponse 失败 (错误码 {})",
+                win::last_error()
+            ));
         }
         let mut status: u32 = 0;
         let mut status_len = std::mem::size_of::<u32>() as u32;
@@ -307,7 +333,7 @@ fn request(
 /// GET 请求，非 2xx 状态也返回 Response（对应 Python requests 不调用 raise_for_status）。
 /// 只有网络/协议层失败才返回 Err。
 pub fn get_raw(url: &str, timeout_secs: u32, user_agent: Option<&str>) -> Result<Response, String> {
-    request("GET", url, None, None, timeout_secs, user_agent)
+    request("GET", url, None, None, &[], timeout_secs, user_agent)
 }
 
 /// POST 一个 JSON body，非 2xx 状态也返回 Response（便于 CLI 解析 401/400 的错误 JSON）。
@@ -317,8 +343,32 @@ pub fn post_json_raw(url: &str, body: &str, timeout_secs: u32) -> Result<Respons
         url,
         Some(body.as_bytes()),
         Some("application/json"),
+        &[],
         timeout_secs,
         None,
+    )
+}
+
+/// 带一个额外请求头（例如 Authorization: Bearer ...）的 JSON POST。
+///
+/// WinHTTP 的 WinHttpSendRequest 只接受一个 header 块，所以这里把
+/// Content-Type 和额外头一起拼进同一个块；返回非 2xx 也算 Response。
+pub fn post_json_auth(
+    url: &str,
+    body: &str,
+    header_name: &str,
+    header_value: &str,
+    timeout_secs: u32,
+    user_agent: Option<&str>,
+) -> Result<Response, String> {
+    request(
+        "POST",
+        url,
+        Some(body.as_bytes()),
+        Some("application/json"),
+        &[(header_name, header_value)],
+        timeout_secs,
+        user_agent,
     )
 }
 
@@ -406,7 +456,11 @@ mod tests {
     #[test]
     fn rejects_invalid_scheme() {
         let err = Url::parse("ftp://example.com/x").unwrap_err();
-        assert!(err.contains("URL 必须以 http:// 或 https:// 开头"), "got {}", err);
+        assert!(
+            err.contains("URL 必须以 http:// 或 https:// 开头"),
+            "got {}",
+            err
+        );
         assert!(Url::parse("example.com/x").is_err());
         assert!(Url::parse("").is_err());
     }

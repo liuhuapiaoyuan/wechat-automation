@@ -30,6 +30,7 @@
 | —（原版无此能力） | `src/wxocr.rs` | **新增**：微信 4.x 内置 OCR（发现 `mmmojo.dll` 与 WeChatOcr 插件、拉起 `--type=wxocr` 子进程、mojo 握手与识别） |
 | —（原版无此能力） | `src/visual.rs` | **新增**：视觉兜底发送（截图 + OCR 定位/核验），`send --visual` 与 `ocr` 子命令的实现 |
 | —（原版无此能力） | `src/bundle.rs` | **新增**：微信 OCR 离线包生成（复制 `Weixin.exe` / `mmmojo_64.dll` / `wxocr.dll` 与模型，写 manifest 并自检），`bundle` 子命令的实现 |
+| —（原版无此能力） | `src/llm.rs` | **新增**：可选的大模型候选决策（OpenAI 兼容 `/chat/completions`，只允许从候选里返回 `{"index":N}`），视觉模式搜索有歧义时调用 |
 
 `src/wechat.rs` 是最重的一块（约 49 KB），它合并了 Python 版 `wechat_controller.py` 的完整流程；拆出来的 `uia.rs` / `keys.rs` / `clipboard.rs` / `image.rs` 只是把「怎么调 UIA」「怎么按键」「怎么放剪贴板」「怎么处理图片」四种底层能力分开，业务流程仍然集中在 `wechat.rs`，方便逐段对照原实现。
 
@@ -89,7 +90,9 @@
 | `VISUAL_UNAVAILABLE` | `Visual::from_config()` 失败（找不到窗口 / 无法切前台 / OCR 初始化失败） |
 | `WINDOW_NOT_FOREGROUND` | 关键步骤前微信不在前台，主动中止 |
 | `SEARCH_BOX_NOT_FOUND` | `Ctrl+F` 后 OCR 在搜索区读不到任何结果行 |
-| `CONTACT_NOT_FOUND` | 搜索结果里没有逐字匹配（相似度兜底也没命中）的行 |
+| `CONTACT_NOT_FOUND` | 分区过滤后没有任何及格的候选（含“最接近的候选”提示） |
+| `AMBIGUOUS_CONTACT` | 多个相近候选、无法确定目标，且未配置大模型或大模型也说不准 |
+| `LLM_DECISION_FAILED` | 候选有歧义且大模型调用失败（网络 / HTTP / 返回格式） |
 | `TARGET_VERIFY_FAILED` | 点击后 OCR 读到的顶部标题与目标不符 |
 | `OCR_UNAVAILABLE` | 截图或 OCR 调用失败 |
 | `INPUT_NOT_CONFIRMED` | 粘贴后 OCR 在输入区读不到预期文字 |
@@ -135,11 +138,12 @@
 1. `EnumWindows` 找微信主窗口（`Qt*` 类名 + 标题「微信」，或 `WeChatMainWndForPC`），必要时回退到 UIA 元素的 `NativeWindowHandle`；窗口被最小化到托盘时句柄仍在，允许隐藏窗口。
 2. `ShowWindow` + `SetForegroundWindow` 最多 4 次；仍不在前台就 `WINDOW_NOT_FOREGROUND` / `VISUAL_UNAVAILABLE` 中止，绝不把按键发给别的程序。
 3. `Ctrl+F` → `Ctrl+A` `Back` → 剪贴板写入名称 → `Ctrl+V` → 截屏 → OCR：微信内置引擎按原图识别（默认 1x），系统引擎默认 4 倍双三次放大；`config.json` 的 `ocr_engine` / `ocr_scale` 可改。
-4. 只在「结果列」范围内（窗口左侧约 0.35 宽、纵向 0.10H 以下）找**归一化后逐字相等**的行；找不到退化为相似度 ≥ 0.8 的候选，但点击后一定会核验标题。
-5. 点击候选行中心 → 等 0.7 秒 → OCR 顶部标题区（从 0.28W 起，避免切掉第一个字）→ 与目标比对（相等 / 包含 / 相似度 ≥ 0.7）。
-6. 粘贴内容 → OCR 输入区（窗口底部往上 195px 到 40px）确认读到预期文字 → `Enter` → 成功。
+4. 候选抽取不是“全图找最像”，而是先按 OCR 分区标题（最常用 / 群聊 / 联系人 / 功能 / 聊天记录 / 收藏 / 搜索网络结果）分区：只保留会话区的行，要求行首 x 落在 `[0.145W, 0.30W]`（可一次排除搜索框回显、分区标题与全部网页建议），并剔除「查看全部」、时间戳、「共 N 条」、`【…】` 预览摘要与省略号截断行；遇到「搜索网络结果」后直接截断其后的所有行。
+5. 打分顺序：归一化逐字相等 = 1.0 → 候选以输入开头（输入是候选前缀，如 `双源-ERP` → `双源-ERP/WMS开发`）0.88~0.98 → 候选包含输入 0.86 → 相似度 ≥ 0.8 → 其余 0。唯一强候选（≥ 0.88）直接选用；多个候选时若配置了 `llm` 段则调用大模型（`src/llm.rs`，只返回 candidate index），否则 `AMBIGUOUS_CONTACT` 安全取消。候选池优先排除「聊天记录」分区，避免点开「搜索聊天记录」窗口。
+6. 点击候选行中心 → 等 0.7 秒 → OCR 顶部标题区（从 0.28W 起，避免切掉第一个字）→ 与**选定候选的名字**比对（相等 / 包含 / 相似度 ≥ 0.7）；大模型的决议同样不能跳过这一步。
+7. 粘贴内容 → OCR 输入区（窗口底部往上 195px 到 40px）确认读到预期文字 → `Enter` → 成功。`--dry-run` 在第 6 步之后返回，不粘贴不回车（会真的点开会话）。
 
-OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「输」→「蝓」；微信 OCR 在实测中直接给出「文件传输助手」原文），所以比较前先 `normalize()`（去空格标点、常见繁简形归一），再允许相似度容错；容错只用于「核验」，搜索定位仍要求逐字匹配或高相似度，两道关都不放过歧义。
+OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「输」→「蝓」；微信 OCR 在实测中直接给出「文件传输助手」原文），所以比较前先 `normalize()`（去空格标点、常见繁简形归一），再允许相似度容错。容错分两层：候选打分允许「前缀/包含」与相似度，但只接受**唯一**强候选，多个相近候选必须由大模型裁决或直接失败；点击后的标题核验仍然独立生效，两道关都不放过歧义。
 
 `ocr_engine=auto` 时优先微信内置 OCR：从注册表 `HKCU\Software\Tencent\Weixin`（或 `WeChat`）的 `InstallPath`、`mmmojo.dll` 所在版本目录、`%APPDATA%\Tencent\xwechat\XPlugin\plugins\WeChatOcr\<ver>\extracted` 发现依赖，调用 mmmojo 的 `StartMMMojoEnvironment`，由它按 `EXE_PATH` / `app-path` / `type=wxocr` 参数拉起 `Weixin.exe` 子进程，经共享内存握手后发 protobuf 识别请求；识别完回收子进程。微信 OCR 不可用时自动回退 `Windows.Media.Ocr`。离线包（`bundle` 生成）优先于本机安装：发现顺序是环境变量 `WECHAT_AUTOMATION_OCR_BUNDLE` → exe 旁的 `wechat-ocr-bundle\` → `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle` → 本机微信安装目录；包内同样是 `Weixin.exe` + `runtime\mmmojo_64.dll` + `plugin\wxocr.dll`，所有传给子进程的路径都必须是绝对路径（mmmojo 子进程的工作目录与本进程不同，相对路径会导致子进程立即退出、握手超时）。注意视觉线程不能调用 `SetThreadDesktop`（`win::attach_to_default_desktop()`）：先切到 `default` 桌面再初始化 mmmojo 会以 `0x80000003`（STATUS_BREAKPOINT）终止进程，`Visual::attach` 已刻意不调用它。
 
@@ -178,6 +182,9 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「�
 | 新增视觉兜底通道（截图 + 中文 OCR） | Python 版只走 UIA；微信 4.x 空树时原版直接失效，视觉通道是能力补充而非替代 |
 | 视觉模式优先用微信 4.x 自带 OCR，回退系统 OCR | 保持零依赖、零模型下载；微信 OCR 复用本机已安装的 WeChatOcr 插件与模型，系统 OCR 仅在微信 OCR 不可用时启用 |
 | 新增 `bundle` 子命令（微信 OCR 离线包） | 让 OCR 脱离本机微信安装目录：把 `Weixin.exe` / `mmmojo_64.dll` / `wxocr.dll` 与模型复制到独立目录，默认自检，之后可整目录拷到别的机器 |
+| 视觉模式接受「唯一强候选」（前缀/包含）而不再要求逐字相等 | 真实场景里群名常带后缀（`双源-ERP` → `双源-ERP/WMS开发`）；仍强制用选定名字做标题核验，核验不过就中止，风险与逐字匹配相同 |
+| 新增可选 `llm` 段做候选决策 | 名称有歧义时让模型从工具给出的候选里挑一个，比“猜一个”安全；模型不能编造候选，返回 0 或调用失败都按失败处理，选定后仍过标题核验 |
+| 新增 `--dry-run` | 真实工作群不适合试发；dry-run 只做搜索 + 点击 + 标题核验，返回解析结果，不粘贴不回车 |
 
 ## 4. 未移植内容
 
@@ -203,3 +210,5 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「�
 11. `wechat-automation.exe bundle`：确认生成离线包并通过自检，`doctor` 的微信 OCR 来源变为「离线包」；随后 `ocr --image ... --engine wechat` 仍能识别。
 12. `send --visual --to 文件传输助手 --content 视觉模式测试 --json`：确认日志依次出现「视觉搜索命中」「聊天标题核验通过」「输入框内容核验通过」与 `{"code":"OK","success":true}`。
 13. 视觉模式下故意把前台切走（Alt+Tab）：应当得到 `WINDOW_NOT_FOREGROUND` 而不是发到别的窗口。
+14. `send --visual --dry-run --to 双源-ERP --content 占位 --json`：确认日志出现「唯一的强候选」或大模型选定，标题核验通过，JSON 带 `resolved_by`，且**没有发送任何消息**。
+15. 构造歧义输入（多个相近候选且未配置 `llm`）：应当得到 `AMBIGUOUS_CONTACT`，JSON 的 `candidates` 列出候选；配置 `llm` 后同一输入应能选中或返回 0，且选中后仍出现「聊天标题核验通过」。

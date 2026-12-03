@@ -23,9 +23,10 @@ use crate::http_client;
 use crate::image;
 use crate::json::Json;
 use crate::keys;
+use crate::llm::{self, LlmConfig};
 use crate::ocr::{self, OcrText};
 use crate::util;
-use crate::wechat::{Controller, SendResult};
+use crate::wechat::{Controller, MatchInfo, SendResult};
 use crate::win::{self, HWND, RECT};
 
 const TARGET: &str = "visual";
@@ -41,7 +42,7 @@ const MAX_SCALE: f64 = 6.0;
 /// 左侧聊天列表（含搜索浮层）的宽度占窗口宽度的比例。
 const CONTENT_LEFT: f64 = 0.30;
 /// 搜索浮层的文字行所在纵向范围（避开顶部搜索框）。
-const SEARCH_RESULT_TOP: f64 = 0.10;
+const SEARCH_RESULT_TOP: f64 = 0.075;
 const SEARCH_RESULT_BOTTOM: f64 = 0.95;
 /// 只识别左侧列，避免命中主聊天区里的同名文字。
 const SEARCH_COLUMN_WIDTH: f64 = 0.35;
@@ -55,6 +56,19 @@ const TITLE_LEFT: f64 = 0.28;
 const TITLE_MATCH_RATIO: f64 = 0.7;
 /// 搜索结果模糊匹配阈值：只在没有逐字相等的行时才启用。
 const SEARCH_MATCH_RATIO: f64 = 0.8;
+/// 本地会话结果行相对窗口左边界的横向范围。分区标题与「搜索网络结果」里的
+/// 网页建议更靠左（实测 0.121W / 0.133W），本地结果行缩进到 0.1625W，
+/// 这个区间能把搜索框回显、分区标题和网页建议一起排除。
+const SEARCH_ROW_LEFT: f64 = 0.145;
+const SEARCH_ROW_RIGHT: f64 = 0.30;
+/// 候选打分：唯一的强候选直接点击，弱候选交给大模型或明确失败。
+const PICK_MIN: f64 = 0.80;
+const STRONG_SCORE: f64 = 0.88;
+/// 低于 PICK_MIN 但仍有可能是错别字的候选（如「陈伟朋」↔「陈伟鹏」约 0.67）。
+/// 只有配置了大模型时才会把它们交给模型判断，本地逻辑绝不直接选。
+const SUGGEST_MIN: f64 = 0.45;
+/// 交给大模型的最多候选数。
+const MAX_LLM_CANDIDATES: usize = 8;
 /// 输入框区域（微信 4.x 输入框在窗口下方，长文本会向上撑开）。
 /// 输入框上边框距窗口底部的距离（像素）。输入框高度基本固定，
 /// 按比例裁剪会随窗口高度漂移，所以用「距底部偏移」定位。
@@ -98,12 +112,570 @@ impl Frame {
     }
 }
 
+/// 微信搜索结果的分区。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    MostUsed,
+    Group,
+    Contact,
+    /// 「功能」分组：微信把文件传输助手、公众号入口等放在这里，点开同样是会话，
+    /// 必须可选中，否则搜索「文件传输助手」只能匹配到聊天记录行。
+    Function,
+    ChatRecord,
+    Web,
+    Other,
+    Unknown,
+}
+
+impl Section {
+    fn label(self) -> &'static str {
+        match self {
+            Section::MostUsed => "最常用",
+            Section::Group => "群聊",
+            Section::Contact => "联系人",
+            Section::Function => "功能",
+            Section::ChatRecord => "聊天记录",
+            Section::Web => "网络结果",
+            Section::Other => "公众号/收藏",
+            Section::Unknown => "搜索结果",
+        }
+    }
+
+    fn priority(self) -> u8 {
+        match self {
+            Section::MostUsed => 0,
+            Section::Group => 1,
+            Section::Contact => 2,
+            Section::Function => 3,
+            // 分区标题可能被截图顶部裁掉，导致真实会话行落进 Unknown；
+            // 它必须排在“聊天记录”之前，否则同名候选会被记录行顶掉。
+            Section::Unknown => 4,
+            Section::ChatRecord => 5,
+            Section::Other => 6,
+            Section::Web => 7,
+        }
+    }
+
+    fn is_local(self) -> bool {
+        matches!(
+            self,
+            Section::MostUsed
+                | Section::Group
+                | Section::Contact
+                | Section::Function
+                | Section::ChatRecord
+        )
+    }
+
+    /// 能否作为候选。Unknown 也算：截图区域固定是搜索结果列，分区标题
+    /// 可能被截掉或没被 OCR 认出来，不能因此丢掉整段结果。
+    fn is_candidate_section(self) -> bool {
+        self.is_local() || self == Section::Unknown
+    }
+}
+
+/// 搜索结果里的一个本地会话候选（已排除主聊天区与网络搜索结果）。
+#[derive(Clone, Debug)]
+struct Candidate {
+    text: String,
+    normalized: String,
+    section: Section,
+    score: f64,
+    center: (f32, f32),
+    top: f32,
+    left: f32,
+}
+
+impl Candidate {
+    fn info(&self) -> MatchInfo {
+        MatchInfo {
+            text: self.text.clone(),
+            section: self.section.label().to_string(),
+            score: (self.score * 1000.0).round() / 1000.0,
+        }
+    }
+}
+
+/// 识别分区标题行（「群聊」「联系人」「聊天记录」「搜索网络结果」等）。
+///
+/// OCR 常把分区前面的小图标读成额外字符（如「六 搜索网络结果」），
+/// 因此用 contains + 长度上限判定，而不是逐字相等。
+fn section_header(text: &str) -> Option<Section> {
+    let normalized = ocr::normalize(text);
+    if normalized.is_empty() || normalized.chars().count() > 12 {
+        return None;
+    }
+    const RULES: &[(&str, Section)] = &[
+        ("搜索网络结果", Section::Web),
+        ("搜索网络", Section::Web),
+        ("网络查找", Section::Web),
+        ("最常用", Section::MostUsed),
+        ("常用", Section::MostUsed),
+        ("群聊", Section::Group),
+        ("联系人", Section::Contact),
+        ("聊天记录", Section::ChatRecord),
+        ("功能", Section::Function),
+        ("公众号", Section::Other),
+        ("服务号", Section::Other),
+        ("小程序", Section::Other),
+        ("收藏", Section::Other),
+    ];
+    for (keyword, section) in RULES {
+        if !normalized.contains(keyword) {
+            continue;
+        }
+        if normalized.chars().count() <= keyword.chars().count() + 2 {
+            return Some(*section);
+        }
+    }
+    None
+}
+
+/// 去掉候选文本尾部的 UI 噪声（时间戳、条数、省略号）。
+fn clean_candidate_text(raw: &str) -> String {
+    let mut text = raw.trim();
+    for _ in 0..3 {
+        let before = text;
+        text = trim_trailing_token(text, looks_like_time);
+        text = trim_trailing_token(text, looks_like_count);
+        text = text.trim_end_matches(['…', '·', '.', '。']);
+        if text == before {
+            break;
+        }
+    }
+    text.trim().to_string()
+}
+
+fn trim_trailing_token<'a>(text: &'a str, predicate: fn(&str) -> bool) -> &'a str {
+    let trimmed = text.trim_end();
+    let Some(position) = trimmed.rfind(char::is_whitespace) else {
+        return trimmed;
+    };
+    let (head, tail) = trimmed.split_at(position);
+    if predicate(tail.trim()) {
+        head.trim_end()
+    } else {
+        trimmed
+    }
+}
+
+fn looks_like_time(token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if token.chars().any(|ch| ch.is_ascii_digit()) {
+        return token
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '/' | ':' | '-' | '.' | '+'));
+    }
+    matches!(
+        token,
+        "昨天"
+            | "前天"
+            | "今天"
+            | "星期一"
+            | "星期二"
+            | "星期三"
+            | "星期四"
+            | "星期五"
+            | "星期六"
+            | "星期日"
+            | "星期天"
+    )
+}
+
+fn looks_like_count(token: &str) -> bool {
+    token.contains('条') || (token.starts_with('共') && token.chars().any(|ch| ch.is_ascii_digit()))
+}
+
+/// 明显不是会话名的行（提示、预览、省略文本等）。
+fn is_noise_line(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains("查看全部") {
+        return true;
+    }
+    if trimmed.starts_with('共') && trimmed.contains('条') {
+        return true;
+    }
+    if trimmed.starts_with('【') || trimmed.starts_with('[') {
+        return true;
+    }
+    if trimmed.ends_with("...") || trimmed.ends_with('…') {
+        return true;
+    }
+    if trimmed.contains("没有找到") || trimmed.contains("无搜索结果") {
+        return true;
+    }
+    // 纯时间/日期行（11/21、15:30、2024-11-21）不是会话名。
+    if trimmed.chars().any(|ch| ch.is_ascii_digit())
+        && trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '/' | ':' | '-' | '.'))
+    {
+        return true;
+    }
+    !trimmed.chars().any(|ch| ch.is_alphanumeric())
+}
+
+/// 搜索框回显 / 网页建议行。
+///
+/// OCR 会把放大镜图标识别成 q、六 等字符；去掉这个图标字符后正好等于
+/// 用户输入的行就是它们。这类行点下去会打开浏览器，必须排除。
+fn is_web_echo(normalized: &str, target: &str) -> bool {
+    if target.is_empty() || normalized == target {
+        return false;
+    }
+    ['q', '六'].iter().any(|prefix| {
+        normalized
+            .strip_prefix(*prefix)
+            .is_some_and(|rest| rest == target)
+    })
+}
+
+/// 给候选打分：逐字相等最高；「输入是候选的前缀」次之（双源-ERP → 双源-ERP/WMS开发）；
+/// 包含与形近再次；其余为 0。
+fn score_candidate(target: &str, candidate: &str) -> f64 {
+    if target.is_empty() || candidate.is_empty() {
+        return 0.0;
+    }
+    if candidate == target {
+        return 1.0;
+    }
+    let target_len = target.chars().count() as f64;
+    let candidate_len = candidate.chars().count() as f64;
+    if let Some(rest) = candidate.strip_prefix(target) {
+        if !rest.is_empty() && target_len / candidate_len >= 0.34 {
+            return 0.88 + 0.10 * (target_len / candidate_len);
+        }
+    }
+    if (candidate.starts_with(target) || candidate.contains(target))
+        && target_len / candidate_len >= 0.34
+    {
+        return 0.86;
+    }
+    let similarity = similarity(target, candidate);
+    if similarity >= SEARCH_MATCH_RATIO {
+        return similarity;
+    }
+    0.0
+}
+
+/// 从 OCR 结果里抽取本地会话候选（按 (y,x) 排序后按分区归属过滤）。
+fn parse_candidates(
+    text: &OcrText,
+    scale: f64,
+    row_left: f64,
+    row_right: f64,
+    target: &str,
+) -> Vec<Candidate> {
+    let mut lines: Vec<&ocr::OcrLine> = text
+        .lines
+        .iter()
+        .filter(|line| !line.text.trim().is_empty())
+        .collect();
+    lines.sort_by(|a, b| {
+        a.bounds
+            .y
+            .partial_cmp(&b.bounds.y)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(
+                a.bounds
+                    .x
+                    .partial_cmp(&b.bounds.x)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut section = Section::Unknown;
+    let mut web_boundary: Option<f32> = None;
+    for line in lines {
+        if let Some(boundary) = web_boundary {
+            if line.bounds.y > boundary {
+                continue;
+            }
+        }
+        if let Some(header) = section_header(&line.text) {
+            section = header;
+            if header == Section::Web {
+                web_boundary = Some(line.bounds.y);
+            }
+            continue;
+        }
+        if !section.is_candidate_section() {
+            continue;
+        }
+        let left = line.bounds.x as f64 / scale;
+        if left < row_left || left > row_right {
+            continue;
+        }
+        let value = clean_candidate_text(&line.text);
+        if is_noise_line(&value) {
+            continue;
+        }
+        let normalized = ocr::normalize(&value);
+        if normalized.is_empty() {
+            continue;
+        }
+        if is_web_echo(&normalized, target) {
+            log_debug!(TARGET, "忽略疑似搜索框回显/网页建议行: \"{}\"", value);
+            continue;
+        }
+        let score = score_candidate(target, &normalized);
+        let (x, y) = line.center();
+        candidates.push(Candidate {
+            text: value,
+            normalized,
+            section,
+            score,
+            center: (x, y),
+            top: line.bounds.y,
+            left: line.bounds.x,
+        });
+    }
+    candidates.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.section.priority().cmp(&b.section.priority()))
+            .then(
+                a.top
+                    .partial_cmp(&b.top)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+    });
+    let mut deduped: Vec<Candidate> = Vec::new();
+    for candidate in candidates {
+        if deduped
+            .iter()
+            .any(|existing| existing.normalized == candidate.normalized)
+        {
+            continue;
+        }
+        log_debug!(
+            TARGET,
+            "候选: [{}] \"{}\" 相似度={:.2} 位置=({:.0},{:.0})",
+            candidate.section.label(),
+            candidate.text,
+            candidate.score,
+            candidate.left,
+            candidate.top
+        );
+        deduped.push(candidate);
+    }
+    deduped
+}
+
+/// 决策结果：选中候选下标 + 选择依据。
+#[derive(Debug)]
+struct Choice {
+    index: usize,
+    resolved_by: &'static str,
+}
+
+fn format_candidates(candidates: &[Candidate]) -> String {
+    candidates
+        .iter()
+        .take(5)
+        .map(|candidate| {
+            format!(
+                "「{}」（{}，相似度 {:.0}%）",
+                candidate.text,
+                candidate.section.label(),
+                candidate.score * 100.0
+            )
+        })
+        .collect::<Vec<String>>()
+        .join("、")
+}
+
+/// 从候选里决定要点开哪一个会话。
+///
+/// 规则：逐字相等直接选；只有一个强候选（前缀/包含/形近）直接选；
+/// 否则交给可选的大模型，没有配置大模型就报 AMBIGUOUS_CONTACT。
+/// 无论选谁，调用方都必须继续做聊天标题核验。
+fn choose_candidate(
+    candidates: &[Candidate],
+    raw_name: &str,
+    llm: &Option<LlmConfig>,
+) -> Result<Choice, StepError> {
+    if candidates.is_empty() {
+        return Err(StepError::new(
+            "CONTACT_NOT_FOUND",
+            format!(
+                "未在微信搜索结果中找到与「{}」匹配的会话（已排除主聊天区与网络搜索结果），为防止误发已安全取消操作。",
+                raw_name
+            ),
+        ));
+    }
+    // 点“聊天记录”分组的结果打开的是「搜索聊天记录」窗口，不是切换会话；
+    // 聊天记录行永不算候选——全被过滤掉时宁可失败，也不点开记录窗口。
+    let pool: Vec<usize> = (0..candidates.len())
+        .filter(|&index| candidates[index].section != Section::ChatRecord)
+        .collect();
+    if pool.is_empty() {
+        return Err(StepError::new(
+            "CONTACT_NOT_FOUND",
+            format!(
+                "微信搜索结果只返回了「聊天记录」分组（点开是聊天记录搜索窗口，不是会话），没有可直接发送的「{}」。请确认名称，或先在微信里手动打开该会话再重试。",
+                raw_name
+            ),
+        ));
+    }
+    let best = &candidates[pool[0]];
+    if best.score >= 0.999 {
+        return Ok(Choice {
+            index: pool[0],
+            resolved_by: "exact",
+        });
+    }
+    let strong: Vec<usize> = pool
+        .iter()
+        .copied()
+        .filter(|&index| candidates[index].score >= STRONG_SCORE)
+        .collect();
+    if strong.len() == 1 {
+        let index = strong[0];
+        let candidate = &candidates[index];
+        let resolved_by = if candidate.score >= 0.84 {
+            "prefix"
+        } else {
+            "similar"
+        };
+        log_info!(
+            TARGET,
+            "搜索结果没有逐字相等的行，但「{}」是唯一的强候选（相似度 {:.2}），仍会做标题核验",
+            candidate.text,
+            candidate.score
+        );
+        return Ok(Choice { index, resolved_by });
+    }
+    let suggestions: Vec<usize> = pool
+        .iter()
+        .copied()
+        .filter(|&index| candidates[index].score >= PICK_MIN)
+        .take(MAX_LLM_CANDIDATES)
+        .collect();
+    if suggestions.is_empty() {
+        // 没有“够像”的候选：名称很可能是错别字（「陈伟朋」↔「陈伟鹏」相似度约
+        // 0.67，永远到不了 PICK_MIN）。配置了大模型时把弱候选交给它判断，选中
+        // 的名字照样要过标题核验；没配置就照旧失败。
+        let weak: Vec<usize> = pool
+            .iter()
+            .copied()
+            .filter(|&index| candidates[index].score >= SUGGEST_MIN)
+            .take(MAX_LLM_CANDIDATES)
+            .collect();
+        if let Some(llm) = llm.as_ref() {
+            if !weak.is_empty() {
+                let payload: Vec<(String, String)> = weak
+                    .iter()
+                    .map(|&index| {
+                        (
+                            candidates[index].text.clone(),
+                            candidates[index].section.label().to_string(),
+                        )
+                    })
+                    .collect();
+                match llm::choose_contact(llm, raw_name, &payload) {
+                    Ok(Some(position)) => {
+                        let index = weak[position];
+                        log_info!(
+                            TARGET,
+                            "大模型从 {} 个弱候选里选定「{}」（相似度 {:.2}），仍会做标题核验",
+                            weak.len(),
+                            candidates[index].text,
+                            candidates[index].score
+                        );
+                        return Ok(Choice {
+                            index,
+                            resolved_by: "llm",
+                        });
+                    }
+                    Ok(None) => {
+                        log_warn!(TARGET, "大模型也无法从弱候选里确定目标（返回 index 0）");
+                    }
+                    Err(error) => {
+                        return Err(StepError::new(
+                            "LLM_DECISION_FAILED",
+                            format!(
+                                "「{}」没有足够接近的搜索结果，调用大模型决策失败（{}），已安全取消。",
+                                raw_name, error
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        return Err(StepError::new(
+            "CONTACT_NOT_FOUND",
+            format!(
+                "未在微信搜索结果中找到与「{}」匹配的会话（最接近的是「{}」，相似度 {:.0}%），为防止误发已安全取消操作。",
+                raw_name,
+                best.text,
+                best.score * 100.0
+            ),
+        ));
+    }
+    let listing: String = {
+        let listed: Vec<Candidate> = suggestions
+            .iter()
+            .map(|&index| candidates[index].clone())
+            .collect();
+        format_candidates(&listed)
+    };
+    let Some(llm) = llm.as_ref() else {
+        return Err(StepError::new(
+            "AMBIGUOUS_CONTACT",
+            format!(
+                "「{}」在微信里匹配到 {} 个相似会话，无法自动确定要发给谁，已安全取消：{}。可以改用完整名称，或在 config.json 配置 llm 段让大模型判断。",
+                raw_name,
+                suggestions.len(),
+                listing
+            ),
+        ));
+    };
+    let payload: Vec<(String, String)> = suggestions
+        .iter()
+        .map(|&index| {
+            (
+                candidates[index].text.clone(),
+                candidates[index].section.label().to_string(),
+            )
+        })
+        .collect();
+    match llm::choose_contact(llm, raw_name, &payload) {
+        Ok(Some(position)) => Ok(Choice {
+            index: suggestions[position],
+            resolved_by: "llm",
+        }),
+        Ok(None) => Err(StepError::new(
+            "AMBIGUOUS_CONTACT",
+            format!(
+                "「{}」在微信里匹配到多个相似会话，大模型也无法确定目标，已安全取消：{}。请改用完整名称。",
+                raw_name, listing
+            ),
+        )),
+        Err(error) => Err(StepError::new(
+            "LLM_DECISION_FAILED",
+            format!(
+                "会话候选存在歧义，调用大模型决策失败（{}），已安全取消：{}。",
+                error, listing
+            ),
+        )),
+    }
+}
+
 /// 视觉模式的微信窗口句柄 + 截图参数。
 pub struct Visual {
     pub hwnd: HWND,
     pub rect: RECT,
     pub scale: f64,
     pub lock_mouse: bool,
+    /// 可选的大模型决策配置（config.json 的 llm 段），只有候选有歧义时才会用到。
+    pub llm: Option<LlmConfig>,
 }
 
 impl Visual {
@@ -153,11 +725,12 @@ impl Visual {
             rect,
             scale,
             lock_mouse,
+            llm: None,
         })
     }
 
     pub fn from_config() -> Result<Visual, String> {
-        let (scale, lock_mouse) = match crate::config::load() {
+        let (scale, lock_mouse, llm) = match crate::config::load() {
             Ok(config) => {
                 let engine = engine_from_config(&config);
                 ocr::set_engine_choice(engine);
@@ -167,11 +740,21 @@ impl Visual {
                     Some(value) => value,
                     None => default_scale_for(engine),
                 };
-                (scale, config.bool_or("lock_mouse_during_send", false))
+                (
+                    scale,
+                    config.bool_or("lock_mouse_during_send", false),
+                    LlmConfig::from_config(&config),
+                )
             }
-            Err(_) => (default_scale_for(ocr::engine_choice()), false),
+            Err(_) => (default_scale_for(ocr::engine_choice()), false, None),
         };
-        Visual::attach(scale, lock_mouse)
+        Ok(Visual::attach(scale, lock_mouse)?.with_llm(llm))
+    }
+
+    /// 挂上（或清空）大模型决策配置，供 `--llm` 或调用方覆盖。
+    pub fn with_llm(mut self, llm: Option<LlmConfig>) -> Visual {
+        self.llm = llm;
+        self
     }
 
     pub fn with_lock_mouse(mut self, value: bool) -> Visual {
@@ -250,16 +833,30 @@ impl Visual {
         Ok((frame, text))
     }
 
-    /// Ctrl+F 打开搜索 -> 粘贴联系人名 -> OCR 找完全匹配的行 -> 点击 -> 核验标题。
+    /// Ctrl+F 打开搜索 -> 粘贴联系人名 -> OCR 找最合适的本地会话行 -> 点击 -> 核验标题。
     pub fn search_contact(&self, name: &str) -> SendResult {
         let _guard = InputGuard::new(self.lock_mouse);
         match self.search_contact_step(name) {
-            Ok(()) => SendResult::ok(format!("已定位并激活会话「{}」", name)),
+            Ok((chosen, resolved_by)) => SendResult::ok(format!("已定位并激活会话「{}」", chosen))
+                .with_resolved_by(resolved_by),
             Err(error) => error.fail(),
         }
     }
 
-    fn search_contact_step(&self, name: &str) -> Result<(), StepError> {
+    /// 只做「搜索 + 定位 + 标题核验」，不发送任何内容（供 --dry-run 使用）。
+    pub fn resolve_contact(&self, name: &str) -> SendResult {
+        let _guard = InputGuard::new(self.lock_mouse);
+        match self.search_contact_step(name) {
+            Ok((chosen, resolved_by)) => SendResult::ok(format!(
+                "已定位并核验会话「{}」（--dry-run：未发送内容）",
+                chosen
+            ))
+            .with_resolved_by(resolved_by),
+            Err(error) => error.fail(),
+        }
+    }
+
+    fn search_contact_step(&self, name: &str) -> Result<(String, String), StepError> {
         let target = ocr::normalize(name);
         if target.is_empty() {
             return Err(StepError::new("INVALID_CONTACT", "接收者名称不能为空"));
@@ -291,79 +888,42 @@ impl Visual {
             .map_err(|error| StepError::new("OCR_UNAVAILABLE", error))?;
         // 结果列从窗口左边开始裁剪，因此 line.bounds.x / scale 已经是窗口内坐标；
         // 阈值必须用“整个窗口宽度”算，不能用裁剪宽度（那是 0.35W）。
-        let content_left_px = CONTENT_LEFT * self.rect.width() as f64;
-        let mut candidates: Vec<&ocr::OcrLine> = text
-            .lines
-            .iter()
-            .filter(|line| {
-                (line.bounds.x as f64 / frame.scale) < content_left_px
-                    && line.normalized() == target
-            })
-            .collect();
-        if candidates.is_empty() {
-            // 没有逐字相等的行时用相似度兜底（中文 OCR 会把个别字识别成形近字）。
-            // 这里点错会话也不会误发：紧接着的标题核验会拦截。
-            let fuzzy: Vec<&ocr::OcrLine> = text
-                .lines
-                .iter()
-                .filter(|line| {
-                    let normalized = line.normalized();
-                    (line.bounds.x as f64 / frame.scale) < content_left_px
-                        && !normalized.is_empty()
-                        && similarity(&target, &normalized) >= SEARCH_MATCH_RATIO
-                })
-                .collect();
-            if !fuzzy.is_empty() {
-                log_info!(
-                    TARGET,
-                    "搜索结果没有逐字相等的行，改用相似度兜底（{} 个候选，仍会做标题核验）",
-                    fuzzy.len()
-                );
-                for line in &fuzzy {
-                    log_info!(
-                        TARGET,
-                        "  相似候选: \"{}\" 相似度={:.2}",
-                        line.text.trim(),
-                        similarity(&target, &line.normalized())
-                    );
-                }
-                candidates = fuzzy;
+        let window_width = self.rect.width() as f64;
+        let row_left = SEARCH_ROW_LEFT * window_width;
+        let row_right = SEARCH_ROW_RIGHT * window_width;
+        let candidates = parse_candidates(&text, frame.scale, row_left, row_right, &target);
+        let infos: Vec<MatchInfo> = candidates.iter().map(Candidate::info).collect();
+        let choice = match choose_candidate(&candidates, name, &self.llm) {
+            Ok(choice) => choice,
+            Err(mut error) => {
+                let _ = keys::send_keys_default("{Esc}");
+                util::sleep(0.2);
+                error.candidates = infos;
+                return Err(error);
             }
-        }
-        candidates.sort_by(|a, b| {
-            a.bounds
-                .y
-                .partial_cmp(&b.bounds.y)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(
-                    a.bounds
-                        .x
-                        .partial_cmp(&b.bounds.x)
-                        .unwrap_or(std::cmp::Ordering::Equal),
-                )
-        });
-        let Some(line) = candidates.first() else {
-            let _ = keys::send_keys_default("{Esc}");
-            return Err(StepError::new(
-                "CONTACT_NOT_FOUND",
-                format!(
-                    "未在微信搜索结果中找到与「{}」完全匹配的会话，为防止误发已安全取消操作。",
-                    name
-                ),
-            ));
         };
-        let (cx, cy) = line.center();
+        let candidate = &candidates[choice.index];
+        let (cx, cy) = candidate.center;
         let (sx, sy) = frame.screen_point(cx, cy);
         log_info!(
             TARGET,
-            "视觉搜索命中「{}」: OCR 文本行=\"{}\", 屏幕坐标=({}, {})",
+            "视觉搜索命中「{}」: OCR 文本行=\"{}\", 分区={}, 相似度={:.2}, 选定方式={}, 屏幕坐标=({}, {})",
             name,
-            line.text.trim(),
+            candidate.text,
+            candidate.section.label(),
+            candidate.score,
+            choice.resolved_by,
             sx,
             sy
         );
+        let chosen = candidate.text.clone();
         click_and_restore(sx, sy, 0.7);
-        self.verify_title_step(name)
+        if let Err(mut error) = self.verify_title_step(&chosen) {
+            error.candidates = infos;
+            error.resolved_by = Some(choice.resolved_by.to_string());
+            return Err(error);
+        }
+        Ok((chosen, choice.resolved_by.to_string()))
     }
 
     /// OCR 复核主聊天区顶部的会话标题。
@@ -654,9 +1214,14 @@ pub fn describe_status() -> String {
 }
 
 /// 一步失败（短错误码 + 中文说明）。
+#[derive(Debug)]
 struct StepError {
     code: &'static str,
     message: String,
+    /// 搜索结果里识别到的候选，失败时回传给调用方（Agent 可以据此改名重试）。
+    candidates: Vec<MatchInfo>,
+    /// 成功/失败时最终是哪种方式确定的目标（exact / prefix / similar / llm）。
+    resolved_by: Option<String>,
 }
 
 impl StepError {
@@ -664,11 +1229,16 @@ impl StepError {
         StepError {
             code,
             message: message.into(),
+            candidates: Vec::new(),
+            resolved_by: None,
         }
     }
 
     fn fail(self) -> SendResult {
-        SendResult::fail(self.code, self.message)
+        let mut result = SendResult::fail(self.code, self.message);
+        result.candidates = self.candidates;
+        result.resolved_by = self.resolved_by;
+        result
     }
 }
 
@@ -1324,5 +1894,236 @@ mod tests {
         assert_eq!(clip_text("  abc  ", 10), "abc");
         assert_eq!(clip_text("abcdef", 3), "abc…");
         assert_eq!(clip_text("中文测试", 2), "中文…");
+    }
+
+    fn ocr_line(text: &str, x: f32, y: f32, width: f32) -> crate::ocr::OcrLine {
+        crate::ocr::OcrLine {
+            text: text.to_string(),
+            bounds: crate::ocr::Bounds {
+                x,
+                y,
+                width,
+                height: 14.0,
+            },
+            words: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn section_header_recognizes_groups_and_web() {
+        assert_eq!(section_header("群聊"), Some(Section::Group));
+        assert_eq!(section_header("最常用"), Some(Section::MostUsed));
+        assert_eq!(section_header("聊天记录:"), Some(Section::ChatRecord));
+        assert_eq!(section_header("六 搜索网络结果"), Some(Section::Web));
+        assert_eq!(section_header("公众号"), Some(Section::Other));
+        // 「功能」分组里是文件传输助手等功能入口，点开就是会话，必须可选中。
+        assert_eq!(section_header("功能"), Some(Section::Function));
+        // 结果行不是分区标题：太长。
+        assert_eq!(section_header("双源-ERP/WMS开发"), None);
+        assert_eq!(section_header(""), None);
+    }
+
+    #[test]
+    fn clean_candidate_text_strips_time_and_trailing_tokens() {
+        assert_eq!(clean_candidate_text("文件传输助手。"), "文件传输助手");
+        assert_eq!(clean_candidate_text("  陈伟鹏  11/09 "), "陈伟鹏");
+        assert_eq!(
+            clean_candidate_text("双源-ERP/WMS开发 11:21"),
+            "双源-ERP/WMS开发"
+        );
+        assert_eq!(clean_candidate_text("陈伟鹏 共2条"), "陈伟鹏");
+        assert_eq!(clean_candidate_text("黄华彬 星期二"), "黄华彬");
+        assert_eq!(clean_candidate_text("文件传输助手 …"), "文件传输助手");
+        // 名字里本来就带数字/时间样式的片段，不能被吃光。
+        assert_eq!(clean_candidate_text("陈伟鹏1109"), "陈伟鹏1109");
+    }
+
+    #[test]
+    fn is_noise_line_filters_headers_times_and_previews() {
+        assert!(is_noise_line(""));
+        assert!(is_noise_line("查看全部(47)"));
+        assert!(is_noise_line("共 2 条相关聊天记录"));
+        assert!(is_noise_line(
+            "【双源 ERP × 门店系统 | 复核请求】feat/gr..."
+        ));
+        assert!(is_noise_line("没有找到相关的聊天记录"));
+        assert!(is_noise_line("11/21"));
+        assert!(is_noise_line("15:30"));
+        assert!(!is_noise_line("双源-ERP/WMS开发"));
+        assert!(!is_noise_line("陈伟鹏"));
+    }
+
+    #[test]
+    fn is_web_echo_only_matches_magnifier_prefixes() {
+        assert!(is_web_echo("q双源erp", "双源erp"));
+        assert!(is_web_echo("六双源erp", "双源erp"));
+        // 真正的会话名不会被当成回显。
+        assert!(!is_web_echo("双源erp", "双源erp"));
+        assert!(!is_web_echo("q双源erpwms开发", "双源erp"));
+        assert!(!is_web_echo("q双源erp", ""));
+    }
+
+    #[test]
+    fn score_candidate_rewards_prefix_and_penalizes_unrelated() {
+        // 用户输入短名，候选是完整群名：前缀加分，旧版 similarity 只有 0.667。
+        let score = score_candidate("双源erp", "双源erpwms开发");
+        assert!((score - 0.93).abs() < 1e-9, "score={}", score);
+        assert_eq!(score_candidate("双源erp", "双源erp"), 1.0);
+        // 候选比用户输入短、只是输入的前缀：故意不当作强候选（“陈伟鹏”是
+        // “陈伟鹏science”的前缀，但那是另一个会话），交给相近度/大模型判断。
+        assert_eq!(score_candidate("双源erpwms开发", "双源erp"), 0.0);
+        // 候选只比输入多一点尾巴（用户少打了字），前缀分支给 0.97。
+        let near = score_candidate("双源erpwms开发", "双源erpwms开发x");
+        assert!(
+            (near - (0.88 + 0.10 * 10.0 / 11.0)).abs() < 1e-9,
+            "score={}",
+            near
+        );
+        // 网络搜索建议即便相似度很高也不会超过强候选阈值。
+        let web = score_candidate("双源erp", "q双源erp");
+        assert!(web < STRONG_SCORE, "score={}", web);
+        assert_eq!(score_candidate("", "双源erp"), 0.0);
+        assert_eq!(score_candidate("陈伟鹏", "王伟坚"), 0.0);
+    }
+
+    #[test]
+    fn parse_candidates_keeps_only_result_column_rows() {
+        // 复刻 m04086 现场：1066x940 窗口，搜索结果列带分区标题、同名聊天记录、
+        // 预览行与“搜索网络结果”，只有 0.145W..0.30W 那一列是本地会话。
+        let width = 1066.0;
+        let lines = vec![
+            ocr_line("双源-ERP", 142.1, 48.8, 120.0), // 搜索框回显
+            ocr_line("群聊", 128.8, 79.9, 40.0),      // 分区标题
+            ocr_line("双源-ERP/WMS开发", 173.2, 128.7, 160.0),
+            ocr_line("聊天记录", 128.8, 177.6, 60.0),
+            ocr_line("双源-ERP/WMS开发", 173.2, 213.1, 160.0),
+            ocr_line("11/21", 395.0, 213.1, 40.0),
+            ocr_line(
+                "【双源ERP x 门店系统 | 复核请求】feat/gr...",
+                177.7,
+                235.3,
+                300.0,
+            ),
+            ocr_line("六 搜索网络结果", 128.8, 275.2, 160.0),
+            ocr_line("Q双源-ERP", 128.8, 306.3, 120.0),
+            ocr_line("双源ct", 142.1, 341.8, 80.0),
+        ];
+        let text = crate::ocr::OcrText {
+            text: String::new(),
+            lines,
+        };
+        let candidates = parse_candidates(
+            &text,
+            1.0,
+            SEARCH_ROW_LEFT * width,
+            SEARCH_ROW_RIGHT * width,
+            "双源erp",
+        );
+        assert_eq!(candidates.len(), 1, "{:?}", candidates);
+        assert_eq!(candidates[0].text, "双源-ERP/WMS开发");
+        assert_eq!(candidates[0].section, Section::Group);
+        assert!(candidates[0].score > STRONG_SCORE);
+    }
+
+    #[test]
+    fn parse_candidates_accepts_rows_without_section_header() {
+        // 分区标题被截图边裁掉时，行仍然是合法候选（Unknown 也算本地结果）。
+        let lines = vec![ocr_line("文件传输助手", 173.0, 60.0, 160.0)];
+        let text = crate::ocr::OcrText {
+            text: String::new(),
+            lines,
+        };
+        let candidates = parse_candidates(&text, 1.0, 150.0, 320.0, "文件传输助手");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].section, Section::Unknown);
+        assert_eq!(candidates[0].score, 1.0);
+    }
+
+    fn candidate(text: &str, section: Section, score: f64, y: f32) -> Candidate {
+        Candidate {
+            text: text.to_string(),
+            normalized: ocr::normalize(text),
+            section,
+            score,
+            center: (100.0, y + 7.0),
+            top: y,
+            left: 173.0,
+        }
+    }
+
+    #[test]
+    fn choose_candidate_prefers_exact_then_unique_strong() {
+        let exact = vec![candidate("文件传输助手", Section::Group, 1.0, 100.0)];
+        let choice = choose_candidate(&exact, "文件传输助手", &None).expect("exact");
+        assert_eq!(choice.index, 0);
+        assert_eq!(choice.resolved_by, "exact");
+
+        let strong = vec![candidate("双源-ERP/WMS开发", Section::Group, 0.93, 100.0)];
+        let choice = choose_candidate(&strong, "双源-ERP", &None).expect("strong");
+        assert_eq!(choice.index, 0);
+        assert_eq!(choice.resolved_by, "prefix");
+    }
+
+    #[test]
+    fn choose_candidate_prefers_real_conversation_over_chat_record() {
+        // 同一会话同时出现在「群聊」与「聊天记录」：点记录行会开记录窗口，
+        // 必须优先选真正的会话行，哪怕它的分数更低。
+        let options = vec![
+            candidate("双源-ERP/WMS开发", Section::ChatRecord, 1.0, 220.0),
+            candidate("双源-ERP/WMS开发", Section::Group, 0.93, 130.0),
+        ];
+        let choice = choose_candidate(&options, "双源-ERP", &None).expect("group");
+        assert_eq!(choice.index, 1);
+        assert_eq!(choice.resolved_by, "prefix");
+    }
+
+    #[test]
+    fn choose_candidate_refuses_ambiguity_without_llm() {
+        let options = vec![
+            candidate("双源-ERP/WMS开发", Section::Group, 0.82, 100.0),
+            candidate("双源-ERP 门店", Section::Contact, 0.81, 130.0),
+        ];
+        let error = choose_candidate(&options, "双源-ERP", &None).expect_err("ambiguous");
+        assert_eq!(error.code, "AMBIGUOUS_CONTACT");
+        assert!(
+            error.message.contains("双源-ERP/WMS开发"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("llm"), "{}", error.message);
+    }
+
+    #[test]
+    fn choose_candidate_accepts_function_entry() {
+        // 搜索「文件传输助手」时它落在「功能」分组，不是联系人分组。
+        let options = vec![candidate("文件传输助手", Section::Function, 1.0, 130.0)];
+        let choice = choose_candidate(&options, "文件传输助手", &None).expect("function");
+        assert_eq!(choice.index, 0);
+        assert_eq!(choice.resolved_by, "exact");
+    }
+
+    #[test]
+    fn choose_candidate_refuses_chat_record_only() {
+        // 只有聊天记录行时不能点（会打开搜索聊天记录窗口），直接失败。
+        let options = vec![
+            candidate("AI教育团队", Section::ChatRecord, 0.0, 130.0),
+            candidate(
+                "森屿与文件传输助手的聊天记录",
+                Section::ChatRecord,
+                0.86,
+                190.0,
+            ),
+        ];
+        let error = choose_candidate(&options, "文件传输助手", &None).expect_err("records");
+        assert_eq!(error.code, "CONTACT_NOT_FOUND");
+        assert!(error.message.contains("聊天记录"), "{}", error.message);
+    }
+
+    #[test]
+    fn choose_candidate_reports_closest_when_nothing_passes() {
+        let weak = vec![candidate("双源ct", Section::Other, 0.5, 100.0)];
+        let error = choose_candidate(&weak, "双源-ERP", &None).expect_err("nothing");
+        assert_eq!(error.code, "CONTACT_NOT_FOUND");
+        assert!(error.message.contains("最接近的是"), "{}", error.message);
     }
 }

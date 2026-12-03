@@ -18,6 +18,7 @@ description: "通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
 - 一条命令启动：`run.bat` 自动构建 release 并启动服务；首次运行自动生成 `config.json` 并打印随机 token。
 - 安全：只按**精确名称**匹配联系人与群；每次发送前核验当前会话标题；任何一步对不上就中止，绝不"猜一个最像的"发出去。
 - **视觉兜底（可选）**：当微信 4.x 的 UI Automation 树为空（某些账号 / 版本只暴露 2 个后代控件）时，用 `--visual`（或配置 `visual: true`）切换到「截图 + 中文 OCR」：OCR 定位搜索结果 → 点击 → OCR 核验会话标题 → 粘贴 → OCR 核验输入框 → 回车。不依赖 UIA，也不下载模型：优先用微信 4.x 自带的 wxocr 模型，不可用时回退 Windows 自带 OCR。`bundle` 子命令可把微信 OCR 需要的文件打包成离线包，之后 OCR 不再依赖本机安装的微信。
+- **名字不完整也能安全定位**：视觉模式按 OCR 分区过滤候选，逐字相同直接用；唯一强候选（如 `双源-ERP` → `双源-ERP/WMS开发`）自动选用；多个相近候选时可选交给大模型决策（`llm` 段），否则安全取消并返回候选列表（`AMBIGUOUS_CONTACT`）。`--dry-run` 可先预演“名字会解析到谁”而不发送。
 - 守护：`monitor` 定时检测微信窗口，掉线时通过 WPush 推送到手机。
 - 诊断：`doctor` 只读地列出微信窗口与控件树，用于排查 UI Automation 环境。
 
@@ -170,6 +171,7 @@ wechat-automation send --to <联系人/群名> --content <文本|图片URL|本�
 | `--no-api` | 强制直连（UI Automation，或 `--visual` 的截图 + OCR 路径），不走 HTTP |
 | `--lock-mouse` / `--no-lock-mouse` | 覆盖配置里的鼠标锁定开关 |
 | `--visual` | 跳过 UI Automation，用截图 + 中文 OCR 定位并发送（默认微信内置 OCR，回退系统 OCR；微信 4.x 空 UIA 树时使用） |
+| `--dry-run` | 只搜索、点开会话并核验标题，不粘贴不回车（需配合 `--visual`）。用于确认名字会解析到谁 |
 | `-h` / `--help` | 打印用法 |
 
 ### 执行模式：自动 / API / 直连
@@ -191,7 +193,17 @@ wechat-automation send --to <联系人/群名> --content <文本|图片URL|本�
 wechat-automation.exe send --to "文件传输助手" --content "视觉模式测试" --visual --json
 ```
 
-流程完全绕开 UIA：激活窗口 → `Ctrl+F` → 粘贴名称 → 截屏 + 中文 OCR 找到**逐字匹配**的搜索结果（找不到时退化为相似度匹配）→ 点击 → OCR 核验顶部会话标题 → 粘贴内容 → OCR 核验输入框里确有内容 → 回车。OCR 默认走微信 4.x 自带模型（原图识别，约 1 秒一次），微信 OCR 不可用时回退系统 OCR（4 倍放大）。任何一步核验不过都会中止（`CONTACT_NOT_FOUND` / `TARGET_VERIFY_FAILED` / `INPUT_NOT_CONFIRMED`），不会误发。
+流程完全绕开 UIA：激活窗口 → `Ctrl+F` → 粘贴名称 → 截屏 + 中文 OCR 找到搜索结果 → 点击 → OCR 核验顶部会话标题 → 粘贴内容 → OCR 核验输入框里确有内容 → 回车。OCR 默认走微信 4.x 自带模型（原图识别，约 1 秒一次），微信 OCR 不可用时回退系统 OCR（4 倍放大）。任何一步核验不过都会中止（`CONTACT_NOT_FOUND` / `AMBIGUOUS_CONTACT` / `TARGET_VERIFY_FAILED` / `INPUT_NOT_CONFIRMED`），不会误发。
+
+候选的挑选顺序（不是“最像就点”）：
+
+1. 先按 OCR 识别到的分区标题（最常用 / 群聊 / 联系人 / 功能 / 聊天记录 / 收藏 / 搜索网络结果）过滤，只保留会话区的行，排除搜索框回显、分区标题、聊天记录预览摘要和「搜索网络结果」下的网页建议；
+2. 逐字相同的候选直接用；
+3. 唯一的强候选（候选比输入多出后缀，如 `双源-ERP` → `双源-ERP/WMS开发`；或候选包含输入）自动选用；
+4. 有多个相近候选时：配置了 `llm` 段就交给大模型从候选里挑一个，否则返回 `AMBIGUOUS_CONTACT`，JSON 里的 `candidates` 会列出候选；
+5. 点开后用**选定候选的名字**做标题 OCR 核验，不一致就 `TARGET_VERIFY_FAILED`。
+
+想先看“这个名字会解析到谁”而不发送：`send --visual --dry-run --to "双源-ERP" --content "占位"`（会点开会话并可能标记已读，不会粘贴或回车）。大模型决议是可选的，配置见「配置说明」的 `llm` 段；未配置时工具靠强候选与安全取消工作。
 
 限制：
 
@@ -255,7 +267,7 @@ wechat-automation.exe send --to "文件传输助手" --action sendfile --content
 
 ### 给 Agent 的使用要点
 
-- 名称必须精确：昵称多一个空格、少一个 emoji、括号全半角不同，都会导致 `CONTACT_NOT_FOUND`，不要反复猜。
+- 名称最好完整：视觉模式能自动接受「输入是候选前缀」的强候选（`双源-ERP` → `双源-ERP/WMS开发`），但仍会做标题核验；有多个相近候选时会返回 `AMBIGUOUS_CONTACT`，此时用 `--dry-run` 看候选、或改用完整名称，不要反复猜。UIA 直连模式仍然是精确匹配。
 - 长文本自行分段（建议每段不超过 2000 字），并在每段前加 `【1/3】` 这类序号。
 - `sendfile` 与本地 `sendpic` 一律传**绝对路径**。
 - 失败的 `TARGET_VERIFY_FAILED` / `TARGET_MISMATCH_ABORT` 通常意味着界面状态不对（有弹窗、动画未结束、用户正在操作微信），先 `doctor` 再决定，不要写死重试循环。
@@ -382,6 +394,10 @@ GET /health → {"status": "healthy"}
 | `lock_mouse_during_send` | bool | `false` | 发送期间锁定鼠标，避免人手移动导致点错 |
 | `visual` | bool | `false` | 队列默认走视觉兜底（截图 + OCR）而不是 UI Automation；`send --visual` 可临时覆盖 |
 | `ocr_engine` | string | `auto` | OCR 引擎：`auto`（微信 4.x 内置 OCR 优先，失败回退系统）、`wechat`、`system` |
+| `llm.base_url` | string | `""` | 可选。OpenAI 兼容接口地址，例如 `http://127.0.0.1:3425/v1`；和 `llm.model` 同时配置才启用大模型决策 |
+| `llm.api_key` | string | `""` | 可选。会以 `Authorization: Bearer ...` 发送；本机网关一般不需要 |
+| `llm.model` | string | `""` | 可选。模型名 |
+| `llm.timeout` | int | `20` | 大模型请求超时（秒） |
 | `ocr_scale` | number | 随引擎 | 视觉模式 OCR 前的放大倍数（1-6）。不配置时微信引擎 1、系统引擎 4；配置后对所有引擎生效 |
 | `log_level` | string | `INFO` | 日志级别 |
 | `log_file` | string | `wechat_automation.log` | 日志文件名（相对路径相对配置文件所在目录） |
@@ -402,6 +418,12 @@ GET /health → {"status": "healthy"}
   "lock_mouse_during_send": false,
   "visual": false,
   "ocr_engine": "auto",
+  "llm": {
+    "base_url": "",
+    "api_key": "",
+    "model": "",
+    "timeout": 20
+  },
   "log_level": "INFO",
   "log_file": "wechat_automation.log",
   "monitor_interval": 0,
@@ -416,7 +438,7 @@ GET /health → {"status": "healthy"}
 
 ## 安全机制
 
-- **精确匹配**：只接受与目标完全一致的联系人昵称 / 备注名 / 群名，搜不到就返回 `CONTACT_NOT_FOUND`，绝不做模糊匹配。
+- **按关系而非“最像”匹配**：UIA 直连模式只接受完全一致的昵称 / 备注名 / 群名；视觉模式先分区过滤再按「逐字 → 唯一强候选（前缀/包含）→ 大模型 / 安全取消」决策，搜索框回显、聊天记录预览和网页建议永远不作为候选。
 - **三重核验**：定位会话 → 点击进入 → 读取当前会话标题并与目标比对，不一致立即 `TARGET_VERIFY_FAILED` / `TARGET_MISMATCH_ABORT`。
 - **发送前复核**：粘贴内容与按回车之间会再确认一次当前会话，避免动画或异步加载导致发错群。
 - **失败即中止**：任何一步失败都不会"尽力而为"，宁可这条消息没发出去。
@@ -431,7 +453,9 @@ GET /health → {"status": "healthy"}
 | `OK` | 成功 | — |
 | `WECHAT_WINDOW_NOT_FOUND` | 找不到微信主窗口 | 微信是否启动并登录；UI Automation 是否可用（`doctor counts`）；精简系统先开一次「讲述人」 |
 | `SEARCH_BOX_NOT_FOUND` | 找不到搜索框 | 微信版本差异；用 `doctor` 查看控件树 |
-| `CONTACT_NOT_FOUND` | 搜不到该联系人或群 | 名称必须精确（备注名 / 昵称 / 群名）；先手动搜索确认 |
+| `CONTACT_NOT_FOUND` | 搜索结果里没有匹配的会话 | 名称与微信显示不一致；先手动搜索确认 |
+| `AMBIGUOUS_CONTACT` | 匹配到多个相近会话，无法确定发给谁 | 输入补全成完整名称重试，或配置 `llm` 段让大模型判断；JSON 的 `candidates` 列出候选 |
+| `LLM_DECISION_FAILED` | 候选有歧义，大模型调用失败 | 网关不可达 / key 不对 / 返回格式异常；可先用 `candidates` 人工判断 |
 | `CONTACT_SEARCH_ERROR` | 搜索联系人时内部异常（面板崩溃等） | 重试一次；若反复出现，用 `doctor` 看控件树并查日志 |
 | `SESSION_NOT_FOUND` | 当前可见的会话列表里没有该联系人 | 会自动回退到搜索框；也可先把目标会话留在列表首屏 |
 | `SESSION_VERIFY_FAILED` | 从会话列表选中后核对失败 | 界面卡顿或存在同名会话，重试或手动确认 |

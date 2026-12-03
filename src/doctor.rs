@@ -154,6 +154,20 @@ pub fn run(args: &[String]) -> i32 {
         None => println!("微信窗口: 未找到"),
     }
 
+    println!("== 大模型决策（可选） ==");
+    match crate::config::load() {
+        Ok(config) => match crate::llm::LlmConfig::from_config(&config) {
+            Some(llm) => {
+                println!("大模型决策: {}", llm.describe());
+                println!("  仅在搜索结果有多个相近候选时调用；选定后仍会做聊天标题核验。");
+            }
+            None => println!(
+                "大模型决策: 未配置（config.json 增加 llm.base_url / llm.model / llm.api_key 即可；候选有歧义时工具会安全取消并返回候选列表）"
+            ),
+        },
+        Err(_) => println!("大模型决策: 未配置（读取 config.json 失败）"),
+    }
+
     println!("== UI Automation ==");
     let root = match Element::root() {
         Ok(value) => value,

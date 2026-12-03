@@ -11,7 +11,7 @@
 - **一个二进制七种用法**：`serve`（HTTP 服务）、`send`（命令行发送）、`monitor`（离线守护）、`doctor`（环境诊断）、`ocr`（微信内置 / 系统中文 OCR 识别，视觉模式调参用）、`bundle`（生成微信 OCR 离线包，之后不再依赖本机微信）、`init`（生成配置）。
 - **后台队列按序发送**：文本 / 图片 / 文件，两条消息之间留 `message_interval` 秒。连续发给同一个人时沿用“上一个会话还在，就跳过重新搜索”的策略，响应很快。
 - **防串群三重核验**：聊天输入框 Name、聊天区顶部标题、会话列表项选中态，任一命中才算进入正确会话；发送前再核验一次，不一致直接终止。
-- **视觉兜底模式**：微信 4.x 在部分账号上把 UI Automation 树关掉（实测 4.2.0.53 只暴露 2 个后代控件，原版只能报错）。加 `--visual` 或在 `config.json` 里设 `"visual": true` 后改用「截图 + 中文 OCR」定位会话、核验标题、核验输入内容，仍然不会误发。OCR 优先用微信 4.x 自带的 wxocr 模型（零下载、原生精度），还可用 `bundle` 子命令把这些文件打包成离线包，之后 OCR 完全不依赖本机微信；不可用时回退 Windows 系统 OCR。
+- **视觉兜底模式**：微信 4.x 在部分账号上把 UI Automation 树关掉（实测 4.2.0.53 只暴露 2 个后代控件，原版只能报错）。加 `--visual` 或在 `config.json` 里设 `"visual": true` 后改用「截图 + 中文 OCR」定位会话、核验标题、核验输入内容，仍然不会误发。OCR 优先用微信 4.x 自带的 wxocr 模型（零下载、原生精度），还可用 `bundle` 子命令把这些文件打包成离线包，之后 OCR 完全不依赖本机微信；不可用时回退 Windows 系统 OCR。搜索候选按 OCR 分区过滤后再按「逐字 → 唯一强候选（前缀/包含）→ 可选大模型决策 / 安全取消」选择，名字不完整（如 `双源-ERP` 对应 `双源-ERP/WMS开发`）也能安全定位；`--dry-run` 可以先预演“这个名字会解析到谁”而不发送。
 - **没有构建脚本**：无 `build.rs`、无 vendored C、无需联网，`cargo build --offline` 可用。
 
 ## 零依赖说明
@@ -163,10 +163,20 @@ wechat-automation.exe send --to "文件传输助手" --content "hello" --json
 | `--api` / `--no-api` | 强制走 HTTP API / 强制直连 UIA |
 | `--lock-mouse` / `--no-lock-mouse` | 覆盖配置里的 `lock_mouse_during_send` |
 | `--visual` | 跳过 UI Automation，用「截图 + 中文 OCR」定位并发送（默认微信内置 OCR，回退系统 OCR；微信 4.x 空 UIA 树时使用） |
+| `--dry-run` | 只搜索、点开会话并核验标题，不粘贴也不回车。用来确认「名字会解析到谁」，适合真实工作群 |
 
 不指定 `--api` / `--no-api` 时是自动模式：找到一个带 `token` 的配置文件，且 `GET /health` 在 1 秒内返回 healthy，就把消息 POST 给本地服务入队；否则直接通过 UIA 发送（CLI 直连模式）。
 
-加 `--visual` 时完全绕开 UI Automation：把微信窗口切到前台 → `Ctrl+F` → 粘贴名称 → 截图 + OCR 找**逐字匹配**的搜索结果（找不到就退化为相似度匹配）→ 点击 → OCR 核验顶部会话标题 → 粘贴内容 → OCR 核验输入框里确有内容 → 回车发送。OCR 默认走微信 4.x 自带模型（原图识别，快且准），微信 OCR 不可用时自动回退系统 OCR（4 倍放大）。每一步都有日志，任何一步核验不过就中止，不会把内容发到错误会话。适合微信 4.x 空 UIA 树的环境（见下文实测记录）。
+加 `--visual` 时完全绕开 UI Automation：把微信窗口切到前台 → `Ctrl+F` → 粘贴名称 → 截图 + OCR 找搜索结果 → 点击 → OCR 核验顶部会话标题 → 粘贴内容 → OCR 核验输入框里确有内容 → 回车发送。OCR 默认走微信 4.x 自带模型（原图识别，快且准），微信 OCR 不可用时自动回退系统 OCR（4 倍放大）。每一步都有日志，任何一步核验不过就中止，不会把内容发到错误会话。适合微信 4.x 空 UIA 树的环境（见下文实测记录）。
+
+搜索结果不是按“最像就点”处理的，而是先按 OCR 的分区标题（最常用 / 群聊 / 联系人 / 功能 / 聊天记录 / 收藏 / 搜索网络结果）分区，只保留会话区的行，排除搜索框回显、分区标题、聊天记录预览和「搜索网络结果」网页建议，再按名称关系打分：
+
+- 逐字相同 → 直接用；
+- 候选比输入多出后缀（如输入 `双源-ERP`、候选 `双源-ERP/WMS开发`）、或候选包含输入 → 唯一的强候选时自动选用（日志会写明“前缀/包含”）；
+- 有多个相近候选、无法确定 → 若配置了 `llm` 段（OpenAI 兼容接口），把候选交给大模型挑一个；没配置或大模型也说不准就返回 `AMBIGUOUS_CONTACT` 安全取消，并把候选列表写进 `--json` 输出（`candidates` 字段）供调用方重试；
+- 无论走了哪条路，点开后仍会用**选定候选的名字**做聊天标题 OCR 核验，不一致照样中止。
+
+想先看“这个名字会解析到谁”而不发送，用 `--dry-run`（会真的点开会话，但不粘贴、不回车）：`wechat-automation.exe send --visual --dry-run --to "双源-ERP" --content "占位"`。
 
 ### monitor：离线守护
 
@@ -318,6 +328,12 @@ cmd.exe 的引号转义很麻烦，建议把请求体存成 `payload.json`，用
 | `visual` | bool | `false` | 队列默认使用视觉兜底模式（截图 + OCR）代替 UI Automation；`send --visual` 可临时覆盖 |
 | `ocr_engine` | string | `"auto"` | OCR 引擎：`auto`（微信 4.x 内置 OCR 优先，失败回退系统）、`wechat`、`system` |
 | `ocr_scale` | number | 随引擎 | 视觉模式 OCR 前的放大倍数（1-6）。不配置时微信引擎 1、系统引擎 4；配置后对所有引擎生效 |
+| `llm.base_url` | string | `""` | 可选。OpenAI 兼容接口地址（如 `http://127.0.0.1:3425/v1`）。和 `llm.model` 同时配置才启用大模型决策 |
+| `llm.api_key` | string | `""` | 可选。接口 key，会以 `Authorization: Bearer ...` 发送；本机网关一般不需要 |
+| `llm.model` | string | `""` | 可选。模型名 |
+| `llm.timeout` | int | `20` | 大模型请求超时（秒） |
+
+大模型只在**搜索结果有多个相近候选**时才被调用：工具把候选列表（名称 + 分区）发过去，要求只返回 `{"index": N}`；模型只能从候选里选，返回 0 或调用失败都按“无法确定”处理（`AMBIGUOUS_CONTACT` / `LLM_DECISION_FAILED`），不会退化成“随便点一个”。也可以用环境变量 `WECHAT_AUTOMATION_LLM_BASE_URL` / `_API_KEY` / `_MODEL` / `_TIMEOUT` 覆盖。
 | `log_level` | string | `"INFO"` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 | `log_file` | string | `"wechat_automation.log"` | 日志文件名；相对路径相对配置文件所在目录，绝对路径原样使用 |
 | `monitor_interval` | number | `0` | 守护检查间隔（秒），`0` 关闭 |
@@ -442,8 +458,10 @@ wechat-automation/
 | `OK` | 成功 | — |
 | `WECHAT_WINDOW_NOT_FOUND` | 找不到微信主窗口 | 微信未启动或未登录；窗口类名变化；系统 UIA 不可用。会先尝试 `Ctrl+Alt+W` 唤醒，再报错 |
 | `SEARCH_BOX_NOT_FOUND` | 找不到搜索框 | 微信 UI 结构变化、窗口未完全加载、UIA 不可用 |
-| `CONTACT_NOT_FOUND` | 搜索结果里没有这个联系人 | 名称与微信显示不一致；联系人不在最近会话；搜索结果未加载 |
-| `TARGET_VERIFY_FAILED` | 搜索后核验目标失败 | 没有完全匹配的会话，出于安全直接放弃，未发送任何内容 |
+| `CONTACT_NOT_FOUND` | 搜索结果里没有匹配的会话 | 名称与微信显示不一致；联系人不在最近会话；搜索结果未加载 |
+| `AMBIGUOUS_CONTACT` | 匹配到多个相近会话，无法确定发给谁 | 输入的名称不完整（如「双源」）且微信里有多条相近结果；改用完整名称重试，或在配置 `llm` 段让大模型判断。JSON 输出里的 `candidates` 会列出候选 |
+| `LLM_DECISION_FAILED` | 候选有歧义，且大模型调用失败 | 网关不可达、key 不对、模型返回格式异常；`doctor` 可看是否已配置，`candidates` 里有人工判断所需的候选 |
+| `TARGET_VERIFY_FAILED` | 搜索后核验目标失败 | 点开的会话与目标不一致，出于安全直接放弃，未发送任何内容 |
 | `TARGET_MISMATCH_ABORT` | 防串群终极拦截 | 已进入的会话与目标不一致，紧急终止发送。检查是否有人同时在操作微信 |
 | `CHAT_INPUT_NOT_FOUND` | 找不到聊天输入框 | 没有真正进入会话，或输入框结构变化 |
 | `VISUAL_UNAVAILABLE` | 视觉模式不可用 | 无法绑定微信窗口（被最小化 / 前台切换失败）或 OCR 初始化失败；先跑 `doctor` 看 OCR 引擎与窗口状态 |
@@ -458,6 +476,7 @@ wechat-automation/
 | `API_ERROR` | 调用 HTTP API 失败 | `--api` 模式下服务没起、token 不对、接口返回非成功 |
 | `NO_CONFIG` | 找不到配置文件 | 参考上面的查找顺序，可用 `WECHAT_AUTOMATION_CONFIG` 指定 |
 | `NO_TOKEN` | 配置里没有 token | API 模式需要 token；CLI 直连模式不需要 |
+| `INVALID_ARGUMENT` | 参数组合不合法 | 例如 `--dry-run` 没配 `--visual`，或 `--api` 与 `--visual` 同时使用 |
 
 `CLIPBOARD_TEXT_FAILED` 有一个例外：纯 ASCII 内容会退化成 SendKeys 逐字输入（有丢字风险，日志会给出提示）；中文内容无法退化，直接失败。这是刻意的取舍。
 
@@ -465,8 +484,9 @@ wechat-automation/
 
 - **粘贴代替逐字输入**：文本先写剪贴板再 `Ctrl+V`，不逐字模拟按键。中文和长文本不会丢字，速度也快得多；写完会回读校验长度，不一致就重试。
 - **防串群三重核验**：点开搜索结果后、粘贴之前，分别检查（1）聊天输入框的 Name、（2）聊天区顶部标题、（3）会话列表项是否处于选中态，任一命中才算进对了会话；发送前还有一次终极核验，不一致就以 `TARGET_MISMATCH_ABORT` 紧急终止。
-- **不发给未完全匹配的会话**：搜索结果里没有与 `--to` / `to` 完全一致的名称时，宁可不发（`CONTACT_NOT_FOUND` / `TARGET_VERIFY_FAILED`），绝不发给“最像”的那个。
-- **视觉模式同样先核验再发送**：`--visual` 不依赖 UIA，但会 OCR 会话标题做核验；搜索没有逐字匹配时会退化为相似度匹配，点开后再用标题核验拦截错点，仍然不发送（`CONTACT_NOT_FOUND` / `TARGET_VERIFY_FAILED`）。
+- **不发给“最像”的陌生会话**：搜索结果的候选必须先过分区过滤（排除搜索框回显、聊天记录预览、网页建议），再按“逐字相同 → 唯一强候选（前缀/包含）→ 大模型 / 安全取消”的顺序决策；`CONTACT_NOT_FOUND` / `AMBIGUOUS_CONTACT` 都表示没有发送。
+- **视觉模式同样先核验再发送**：`--visual` 不依赖 UIA，但点开会话后一定会 OCR 聊天标题做核验（目标用**选定候选的名字**），不一致就以 `TARGET_VERIFY_FAILED` 中止，不粘贴也不发送。大模型的决定同样不能跳过这一步。
+- **`--dry-run` 可以只看不发**：会给真实工作群做“名字会解析到谁”的预演（会点开会话并标记已读，但不输入、不回车）。
 - **API 默认只监听本机**：默认 `127.0.0.1`。改成 `0.0.0.0` 之前请确认防火墙和 token 强度，接口没有限流。
 - **发送会占用鼠标键盘**：会自动移动鼠标点击搜索框和输入框；`lock_mouse_during_send` 可以减少误操作打断。
 

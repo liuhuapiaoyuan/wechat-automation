@@ -6,6 +6,12 @@
   "lock_mouse_during_send": false,
   "visual": false,
   "ocr_engine": "auto",
+  "llm": {
+    "base_url": "",
+    "api_key": "",
+    "model": "",
+    "timeout": 20
+  },
   "log_level": "INFO",
   "log_file": "wechat_automation.log",
   "monitor_interval": 0,

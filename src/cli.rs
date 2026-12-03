@@ -22,6 +22,7 @@ struct Options {
     action: String,
     json_output: bool,
     visual: bool,
+    dry_run: bool,
     force_api: bool,
     no_api: bool,
     lock_mouse: bool,
@@ -37,6 +38,7 @@ fn usage() -> &'static str {
   --action <类型>      sendtext(默认)、sendpic 或 sendfile\n\
   --json               以 JSON 格式输出结果，便于 Agent 稳定解析\n\
   --visual             跳过 UI Automation，用截图 + OCR（微信内置优先）的视觉模式发送\n\
+  --dry-run            只搜索并核验会话标题，不发送任何内容（需配合 --visual）\n\
   --api                强制使用 API 模式（需先启动 serve 服务）\n\
   --no-api             强制使用 CLI 模式（跳过 API 自动检测）\n\
   --lock-mouse         发送时临时锁定鼠标，防止误触\n\
@@ -62,6 +64,7 @@ fn is_known_flag(name: &str) -> bool {
             | "--action"
             | "--json"
             | "--visual"
+            | "--dry-run"
             | "--api"
             | "--no-api"
             | "--lock-mouse"
@@ -97,6 +100,7 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
     let mut action = "sendtext".to_string();
     let mut json_output = false;
     let mut visual = false;
+    let mut dry_run = false;
     let mut force_api = false;
     let mut no_api = false;
     let mut lock_mouse = false;
@@ -145,6 +149,7 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
             }
             "--json" => json_output = bool_flag_value("--json", inline.as_deref())?,
             "--visual" => visual = bool_flag_value("--visual", inline.as_deref())?,
+            "--dry-run" => dry_run = bool_flag_value("--dry-run", inline.as_deref())?,
             "--api" => force_api = bool_flag_value("--api", inline.as_deref())?,
             "--no-api" => no_api = bool_flag_value("--no-api", inline.as_deref())?,
             "--lock-mouse" => lock_mouse = bool_flag_value("--lock-mouse", inline.as_deref())?,
@@ -173,6 +178,7 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
         action,
         json_output,
         visual,
+        dry_run,
         force_api,
         no_api,
         lock_mouse,
@@ -181,22 +187,71 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
 }
 
 fn output(options: &Options, success: bool, code: &str, message: &str) {
+    output_full(options, success, code, message, &[], None);
+}
+
+/// 带候选信息的输出：JSON 模式附加 candidates / resolved_by；
+/// 人类可读模式在失败时额外打印最接近的候选，方便人或 Agent 改名重试。
+fn output_full(
+    options: &Options,
+    success: bool,
+    code: &str,
+    message: &str,
+    candidates: &[crate::wechat::MatchInfo],
+    resolved_by: Option<&str>,
+) {
     if options.json_output {
         println!(
             "{}",
-            dumps_result_object(success, code, message, &options.to, &options.action)
+            dumps_result_object(
+                success,
+                code,
+                message,
+                &options.to,
+                &options.action,
+                candidates,
+                resolved_by
+            )
         );
     } else if success {
         println!("{}", message);
     } else {
         println!("发送失败: {}", message);
         println!("错误代码: {}", code);
+        for candidate in candidates.iter().take(3) {
+            println!(
+                "最接近的候选: 「{}」（{}，相似度 {:.0}%）",
+                candidate.text,
+                candidate.section,
+                candidate.score * 100.0
+            );
+        }
     }
+}
+
+fn output_result(options: &Options, result: &crate::wechat::SendResult) {
+    output_full(
+        options,
+        result.success,
+        &result.code,
+        &result.message,
+        &result.candidates,
+        result.resolved_by.as_deref(),
+    );
 }
 
 /// 按 Python dict 的插入顺序 success / code / message / to / action 输出，
 /// 中文直出 UTF-8（等价 json.dumps(..., ensure_ascii=False)）。
-fn dumps_result_object(success: bool, code: &str, message: &str, to: &str, action: &str) -> String {
+/// 视觉模式额外输出 candidates / resolved_by（有值时），方便 Agent 判断如何重试。
+fn dumps_result_object(
+    success: bool,
+    code: &str,
+    message: &str,
+    to: &str,
+    action: &str,
+    candidates: &[crate::wechat::MatchInfo],
+    resolved_by: Option<&str>,
+) -> String {
     let mut out = String::new();
     out.push('{');
     out.push_str("\"success\": ");
@@ -209,6 +264,26 @@ fn dumps_result_object(success: bool, code: &str, message: &str, to: &str, actio
     crate::json::write_json_string_mode(to, &mut out, false);
     out.push_str(", \"action\": ");
     crate::json::write_json_string_mode(action, &mut out, false);
+    if !candidates.is_empty() {
+        out.push_str(", \"candidates\": [");
+        for (index, candidate) in candidates.iter().enumerate() {
+            if index > 0 {
+                out.push_str(", ");
+            }
+            out.push_str("{\"text\": ");
+            crate::json::write_json_string_mode(&candidate.text, &mut out, false);
+            out.push_str(", \"section\": ");
+            crate::json::write_json_string_mode(&candidate.section, &mut out, false);
+            out.push_str(", \"score\": ");
+            out.push_str(&format!("{}", (candidate.score * 1000.0).round() / 1000.0));
+            out.push('}');
+        }
+        out.push(']');
+    }
+    if let Some(mode) = resolved_by {
+        out.push_str(", \"resolved_by\": ");
+        crate::json::write_json_string_mode(mode, &mut out, false);
+    }
     out.push('}');
     out
 }
@@ -287,6 +362,10 @@ fn run_visual(options: &Options) -> i32 {
             Some(value) => base.with_lock_mouse(value),
             None => base,
         };
+        if options.dry_run {
+            // --dry-run：只搜索 + 点击 + 标题核验，不碰输入框、不按回车。
+            return visual.resolve_contact(&options.to);
+        }
         match options.action.as_str() {
             "sendfile" => {
                 crate::visual::search_and_send_file(&visual, &options.to, &options.content)
@@ -300,7 +379,7 @@ fn run_visual(options: &Options) -> i32 {
 
     match outcome {
         Ok(result) => {
-            output(options, result.success, &result.code, &result.message);
+            output_result(options, &result);
             if result.success {
                 0
             } else {
@@ -331,6 +410,16 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+
+    if options.dry_run && !options.visual {
+        output(
+            &options,
+            false,
+            "INVALID_ARGUMENT",
+            "--dry-run 只支持配合 --visual 使用（只搜索并核验会话，不发送内容）",
+        );
+        return 1;
+    }
 
     if options.visual {
         if options.force_api {
@@ -597,14 +686,56 @@ mod tests {
     #[test]
     fn serializes_result_object_in_python_key_order() {
         assert_eq!(
-            dumps_result_object(true, "OK", "发送成功", "小明", "sendtext"),
+            dumps_result_object(true, "OK", "发送成功", "小明", "sendtext", &[], None),
             r#"{"success": true, "code": "OK", "message": "发送成功", "to": "小明", "action": "sendtext"}"#
         );
         // 引号与换行仍按 JSON 规则转义，中文保持原样。
         assert_eq!(
-            dumps_result_object(false, "API_ERROR", "带\"引号\"", "群\n聊", "sendfile"),
+            dumps_result_object(
+                false,
+                "API_ERROR",
+                "带\"引号\"",
+                "群\n聊",
+                "sendfile",
+                &[],
+                None
+            ),
             "{\"success\": false, \"code\": \"API_ERROR\", \"message\": \"带\\\"引号\\\"\", \"to\": \"群\\n聊\", \"action\": \"sendfile\"}"
         );
+    }
+
+    #[test]
+    fn serializes_ambiguity_fields_after_action() {
+        let candidates = vec![
+            crate::wechat::MatchInfo {
+                text: "双源-ERP/WMS开发".to_string(),
+                section: "群聊".to_string(),
+                score: 0.93456,
+            },
+            crate::wechat::MatchInfo {
+                text: "双源-ERP".to_string(),
+                section: "最近会话".to_string(),
+                score: 0.5,
+            },
+        ];
+        let text = dumps_result_object(
+            false,
+            "AMBIGUOUS_CONTACT",
+            "候选有歧义",
+            "双源-ERP",
+            "sendtext",
+            &candidates,
+            Some("llm"),
+        );
+        assert!(text.starts_with("{\"success\": false, \"code\": \"AMBIGUOUS_CONTACT\""));
+        assert!(text.contains("\"candidates\": ["));
+        // 分数保留三位小数，避免浮点噪声污染 JSON。
+        assert!(text.contains("\"score\": 0.935"), "{}", text);
+        assert!(text.contains("\"resolved_by\": \"llm\""), "{}", text);
+        // 没候选、没决策来源时不应出现这两个键（保持与原版输出兼容）。
+        let plain = dumps_result_object(true, "OK", "ok", "a", "sendtext", &[], None);
+        assert!(!plain.contains("candidates"));
+        assert!(!plain.contains("resolved_by"));
     }
 
     #[test]

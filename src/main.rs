@@ -22,6 +22,7 @@ mod http_server;
 mod image;
 mod json;
 mod keys;
+mod llm;
 mod md5;
 mod monitor;
 mod ocr;

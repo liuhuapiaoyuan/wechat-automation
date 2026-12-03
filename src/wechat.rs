@@ -28,8 +28,16 @@ const LIST_TYPE: i32 = uia_gen::UIA_LISTCONTROLTYPEID;
 
 const CHAT_TITLE_AUTOMATION_ID: &str = "content_view.top_content_view.title_h_view.left_v_view.left_content_v_view.left_ui_.big_title_line_h_view.current_chat_name_label";
 
-const IMAGE_USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
+const IMAGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
+
+/// 视觉模式搜索到的候选会话。失败时随结果一起返回，方便调用方
+/// （人或大模型）判断是否该换一个名字重试。
+#[derive(Clone, Debug)]
+pub struct MatchInfo {
+    pub text: String,
+    pub section: String,
+    pub score: f64,
+}
 
 /// Result of a controller operation (mirrors the Python SendResult).
 #[derive(Clone, Debug)]
@@ -37,6 +45,10 @@ pub struct SendResult {
     pub success: bool,
     pub code: String,
     pub message: String,
+    /// 视觉模式：候选会话（搜索失败或存在歧义时才有值）。
+    pub candidates: Vec<MatchInfo>,
+    /// 视觉模式：最终用哪种方式选定了会话（exact / prefix / llm / similarity）。
+    pub resolved_by: Option<String>,
 }
 
 impl SendResult {
@@ -45,6 +57,8 @@ impl SendResult {
             success: true,
             code: "OK".to_string(),
             message: message.into(),
+            candidates: Vec::new(),
+            resolved_by: None,
         }
     }
 
@@ -53,7 +67,19 @@ impl SendResult {
             success: false,
             code: code.to_string(),
             message: message.into(),
+            candidates: Vec::new(),
+            resolved_by: None,
         }
+    }
+
+    pub fn with_candidates(mut self, candidates: Vec<MatchInfo>) -> SendResult {
+        self.candidates = candidates;
+        self
+    }
+
+    pub fn with_resolved_by(mut self, resolved_by: impl Into<String>) -> SendResult {
+        self.resolved_by = Some(resolved_by.into());
+        self
     }
 }
 
@@ -204,8 +230,7 @@ impl Controller {
         match result {
             Ok(value) => value,
             Err(payload) => {
-                let message =
-                    format!("解析本地文件路径异常: {}", panic_message(payload.as_ref()));
+                let message = format!("解析本地文件路径异常: {}", panic_message(payload.as_ref()));
                 log_error!(TARGET, "{}", message);
                 (SendResult::fail("LOCAL_FILE_PATH_ERROR", message), None)
             }
@@ -242,10 +267,7 @@ impl Controller {
                 None,
             );
         }
-        (
-            SendResult::ok("本地文件路径有效"),
-            Some(resolved),
-        )
+        (SendResult::ok("本地文件路径有效"), Some(resolved))
     }
 
     fn find_main_window(&mut self) -> Option<Element> {
@@ -289,10 +311,7 @@ impl Controller {
         }
         let message = "未找到微信窗口，请确认微信 PC 客户端已启动并登录；如使用精简版或 Ghost 系统，请先开启一次 Windows“讲述人”以激活辅助功能。";
         log_error!(TARGET, "{}", message);
-        (
-            SendResult::fail("WECHAT_WINDOW_NOT_FOUND", message),
-            None,
-        )
+        (SendResult::fail("WECHAT_WINDOW_NOT_FOUND", message), None)
     }
 
     pub fn get_wechat_window(&mut self) -> Option<Element> {
@@ -404,7 +423,8 @@ impl Controller {
         // Python re-probes when the focused control disappeared meanwhile:
         // search_edit is None or not search_edit.Exists(0, 0).
         if search_edit.as_ref().map_or(true, |edit| !edit.is_valid()) {
-            let mut search_ctrl = wx.find_first(&Spec::new().control_type(EDIT_TYPE).name("搜索"), 25);
+            let mut search_ctrl =
+                wx.find_first(&Spec::new().control_type(EDIT_TYPE).name("搜索"), 25);
             if search_ctrl.is_none() {
                 search_ctrl = wx.find_first(
                     &Spec::new()
@@ -414,10 +434,7 @@ impl Controller {
                 );
             }
             if search_ctrl.is_none() {
-                search_ctrl = wx.find_first(
-                    &Spec::new().control_type(GROUP_TYPE).name("搜索"),
-                    25,
-                );
+                search_ctrl = wx.find_first(&Spec::new().control_type(GROUP_TYPE).name("搜索"), 25);
             }
             if search_ctrl.is_none() {
                 search_ctrl = wx.find_first(&Spec::new().name("搜索"), 25);
@@ -433,7 +450,8 @@ impl Controller {
                     25,
                 );
                 if search_edit.is_none() {
-                    search_edit = wx.find_first(&Spec::new().control_type(EDIT_TYPE).name("搜索"), 25);
+                    search_edit =
+                        wx.find_first(&Spec::new().control_type(EDIT_TYPE).name("搜索"), 25);
                 }
                 if search_edit.is_none() {
                     search_edit = Element::focused();
@@ -462,10 +480,7 @@ impl Controller {
         match attempt {
             Ok(result) => result,
             Err(payload) => {
-                let message = format!(
-                    "从会话列表激活失败: {}",
-                    panic_message(payload.as_ref())
-                );
+                let message = format!("从会话列表激活失败: {}", panic_message(payload.as_ref()));
                 log_debug!(TARGET, "{}", message);
                 SendResult::fail("SESSION_ACTIVATE_ERROR", message)
             }
@@ -512,11 +527,7 @@ impl Controller {
                 }
             }
             None => {
-                log_debug!(
-                    TARGET,
-                    "会话列表中未找到 {}，将使用搜索方式",
-                    contact_name
-                );
+                log_debug!(TARGET, "会话列表中未找到 {}，将使用搜索方式", contact_name);
                 SendResult::fail(
                     "SESSION_NOT_FOUND",
                     format!("会话列表中未找到: {}", contact_name),
@@ -626,10 +637,7 @@ impl Controller {
             2,
         );
         if popover.is_none() {
-            popover = wx.find_first(
-                &Spec::new().class_name("mmui::SearchContentPopover"),
-                2,
-            );
+            popover = wx.find_first(&Spec::new().class_name("mmui::SearchContentPopover"), 2);
         }
         if popover.is_none() {
             popover = Element::root()
@@ -904,11 +912,7 @@ impl Controller {
         }
         util::sleep(0.3);
 
-        let preview: String = message
-            .replace('\n', "\\n")
-            .chars()
-            .take(50)
-            .collect();
+        let preview: String = message.replace('\n', "\\n").chars().take(50).collect();
         log_info!(TARGET, "成功发送消息: {}...", preview);
         SendResult::ok("文本消息发送成功")
     }
@@ -921,8 +925,10 @@ impl Controller {
         match result {
             Ok(value) => value,
             Err(payload) => {
-                let message =
-                    format!("下载图片过程中发生异常: {}", panic_message(payload.as_ref()));
+                let message = format!(
+                    "下载图片过程中发生异常: {}",
+                    panic_message(payload.as_ref())
+                );
                 log_error!(TARGET, "{}", message);
                 (SendResult::fail("IMAGE_DOWNLOAD_ERROR", message), None)
             }
@@ -1119,7 +1125,11 @@ impl Controller {
         self.send_picture_result(image_url, None).success
     }
 
-    fn send_picture_inner(&mut self, image_url: &str, expected_contact: Option<&str>) -> SendResult {
+    fn send_picture_inner(
+        &mut self,
+        image_url: &str,
+        expected_contact: Option<&str>,
+    ) -> SendResult {
         if !util::is_url(image_url) {
             return self.send_file_result(image_url, expected_contact);
         }
@@ -1147,8 +1157,7 @@ impl Controller {
         if let Some(contact) = expected_contact {
             let (verified, reason) = self.verify_active_chat(&wx, contact, 3, 0.2);
             if !verified {
-                let abort_message =
-                    format!("防串群终极拦截: {}，已紧急终止图片发送！", reason);
+                let abort_message = format!("防串群终极拦截: {}，已紧急终止图片发送！", reason);
                 log_error!(TARGET, "{}", abort_message);
                 return SendResult::fail("TARGET_MISMATCH_ABORT", abort_message);
             }
@@ -1212,8 +1221,7 @@ impl Controller {
         if let Some(contact) = expected_contact {
             let (verified, reason) = self.verify_active_chat(&wx, contact, 3, 0.2);
             if !verified {
-                let abort_message =
-                    format!("防串群终极拦截: {}，已紧急终止文件发送！", reason);
+                let abort_message = format!("防串群终极拦截: {}，已紧急终止文件发送！", reason);
                 log_error!(TARGET, "{}", abort_message);
                 return SendResult::fail("TARGET_MISMATCH_ABORT", abort_message);
             }
@@ -1240,10 +1248,7 @@ impl Controller {
             None => file_path.to_string(),
         };
         log_info!(TARGET, "成功发送文件: {}", resolved_text);
-        SendResult::ok(format!(
-            "发送成功: 已发送本地文件「{}」。",
-            resolved_text
-        ))
+        SendResult::ok(format!("发送成功: 已发送本地文件「{}」。", resolved_text))
     }
 
     pub fn search_and_send_result(&mut self, contact_name: &str, message: &str) -> SendResult {
@@ -1277,10 +1282,7 @@ impl Controller {
             return send_result;
         }
         log_info!(TARGET, "成功向 '{}' 发送消息", contact_name);
-        SendResult::ok(format!(
-            "发送成功: 已向「{}」发送文本消息。",
-            contact_name
-        ))
+        SendResult::ok(format!("发送成功: 已向「{}」发送文本消息。", contact_name))
     }
 
     pub fn search_and_send_picture_result(
@@ -1292,14 +1294,11 @@ impl Controller {
     }
 
     pub fn search_and_send_picture(&mut self, contact_name: &str, image_url: &str) -> bool {
-        self.search_and_send_picture_result(contact_name, image_url).success
+        self.search_and_send_picture_result(contact_name, image_url)
+            .success
     }
 
-    fn search_and_send_picture_inner(
-        &mut self,
-        contact_name: &str,
-        image_url: &str,
-    ) -> SendResult {
+    fn search_and_send_picture_inner(&mut self, contact_name: &str, image_url: &str) -> SendResult {
         log_info!(TARGET, "开始向 '{}' 发送图片", contact_name);
         let search_result = self.search_contact_result(contact_name);
         if !search_result.success {
@@ -1333,10 +1332,7 @@ impl Controller {
                 contact_name, resolved_text
             ));
         }
-        SendResult::ok(format!(
-            "发送成功: 已向「{}」发送图片消息。",
-            contact_name
-        ))
+        SendResult::ok(format!("发送成功: 已向「{}」发送图片消息。", contact_name))
     }
 
     pub fn search_and_send_file_result(
@@ -1348,7 +1344,8 @@ impl Controller {
     }
 
     pub fn search_and_send_file(&mut self, contact_name: &str, file_path: &str) -> bool {
-        self.search_and_send_file_result(contact_name, file_path).success
+        self.search_and_send_file_result(contact_name, file_path)
+            .success
     }
 
     fn search_and_send_file_inner(&mut self, contact_name: &str, file_path: &str) -> SendResult {
@@ -1384,7 +1381,6 @@ impl Controller {
             contact_name, resolved_text
         ))
     }
-
 }
 
 /// 把 catch_unwind 捕获的 panic 载荷转成可读文本。
