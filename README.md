@@ -8,10 +8,10 @@
 
 - **单文件可执行**：`target\release\wechat-automation.exe`，拷到目标机器就能跑，不需要 Python、不需要 .NET。
 - **一条命令跑起来**：`run.bat`（自动 `cargo build --release --offline` 后启动 `serve`）或 `cargo run --release -- serve`。首次启动自动生成 `config.json` 并打印随机 token，不需要手工复制模板。
-- **一个二进制六种用法**：`serve`（HTTP 服务）、`send`（命令行发送）、`monitor`（离线守护）、`doctor`（环境诊断）、`ocr`（微信内置 / 系统中文 OCR 识别，视觉模式调参用）、`init`（生成配置）。
+- **一个二进制七种用法**：`serve`（HTTP 服务）、`send`（命令行发送）、`monitor`（离线守护）、`doctor`（环境诊断）、`ocr`（微信内置 / 系统中文 OCR 识别，视觉模式调参用）、`bundle`（生成微信 OCR 离线包，之后不再依赖本机微信）、`init`（生成配置）。
 - **后台队列按序发送**：文本 / 图片 / 文件，两条消息之间留 `message_interval` 秒。连续发给同一个人时沿用“上一个会话还在，就跳过重新搜索”的策略，响应很快。
 - **防串群三重核验**：聊天输入框 Name、聊天区顶部标题、会话列表项选中态，任一命中才算进入正确会话；发送前再核验一次，不一致直接终止。
-- **视觉兜底模式**：微信 4.x 在部分账号上把 UI Automation 树关掉（实测 4.2.0.53 只暴露 2 个后代控件，原版只能报错）。加 `--visual` 或在 `config.json` 里设 `"visual": true` 后改用「截图 + 中文 OCR」定位会话、核验标题、核验输入内容，仍然不会误发。OCR 优先用微信 4.x 自带的 wxocr 模型（零下载、原生精度），不可用时回退 Windows 系统 OCR。
+- **视觉兜底模式**：微信 4.x 在部分账号上把 UI Automation 树关掉（实测 4.2.0.53 只暴露 2 个后代控件，原版只能报错）。加 `--visual` 或在 `config.json` 里设 `"visual": true` 后改用「截图 + 中文 OCR」定位会话、核验标题、核验输入内容，仍然不会误发。OCR 优先用微信 4.x 自带的 wxocr 模型（零下载、原生精度），还可用 `bundle` 子命令把这些文件打包成离线包，之后 OCR 完全不依赖本机微信；不可用时回退 Windows 系统 OCR。
 - **没有构建脚本**：无 `build.rs`、无 vendored C、无需联网，`cargo build --offline` 可用。
 
 ## 零依赖说明
@@ -28,6 +28,7 @@
 | 图片 | `src/image.rs` | GDI+ 解码、纯 Rust PNG 编码（stored deflate），统一转 PNG |
 | 截图 | `src/capture.rs` | `BitBlt` + `GetDIBits` 抓屏幕 / 窗口区域，得到 BGRA 位图 |
 | 中文 OCR | `src/ocr.rs`、`src/wxocr.rs`、`src/pb.rs`、`src/winrt.rs` | 微信 4.x 内置 OCR（手写 mmmojo IPC + protobuf）优先，回退系统 `Windows.Media.Ocr`（手写 WinRT ABI）；不下载模型、不依赖网络 |
+| OCR 离线包 | `src/bundle.rs` | 把微信自带的 `Weixin.exe`、`mmmojo_64.dll`、`wxocr.dll` 与模型复制成独立目录（`bundle` 子命令生成）；OCR 只读这个目录，不再需要本机安装微信 |
 | 视觉驱动 | `src/visual.rs` | 截图 → OCR → 点击 / 粘贴；UIA 树为空时的兜底路径 |
 | 剪贴板 | `src/clipboard.rs` | `CF_UNICODETEXT` / `CF_DIB` / `CF_HDROP` |
 | 键鼠 | `src/keys.rs` | SendKeys 记号解释器 + `SendInput`（普通字符用 `KEYEVENTF_UNICODE`） |
@@ -40,6 +41,7 @@
 - 微信 PC 客户端 4.x（3.x 有回退路径，见下文）
 - 已登录的微信桌面客户端（发送动作发生在真实客户端上）
 - 视觉兜底模式（`--visual`）优先用**微信 4.x 自带的 OCR**：直接从微信安装目录与 `%APPDATA%\Tencent\xwechat\XPlugin\plugins\WeChatOcr` 发现 `mmmojo.dll`、`wxocr.dll` 和模型，不需要下载任何东西。微信 OCR 不可用时自动回退系统 `Windows.Media.Ocr`，这时需要系统安装「中文(简体)」的 OCR 语言组件（Windows 10/11 中文系统一般自带；可在「设置 → 时间和语言 → 语言和区域 → 中文(简体) → 语言选项 → 可选功能」里添加「光学字符识别」）。`wechat-automation doctor` 会打印当前生效的 OCR 引擎与语言。
+- 想让 OCR 彻底不依赖本机微信：先在有微信的机器上执行一次 `wechat-automation.exe bundle`（默认生成到 `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle`，约 55 MB），之后 `ocr` / `--visual` 会优先使用这个离线包；把整个目录拷到别的机器，再用 `--out` 生成到对应位置或设置环境变量 `WECHAT_AUTOMATION_OCR_BUNDLE` 指向它即可。发送消息仍然需要本机登录的微信客户端，离线包只解决 OCR。
 
 ## 构建
 
@@ -165,6 +167,20 @@ wechat-automation.exe ocr --engine wechat --lines   :: 强制用微信内置 OCR
 ```
 
 `--engine` 可选 `auto`（默认，优先微信 4.x 内置 OCR，失败回退系统 OCR）、`wechat`、`system`。`--scale` 不指定时按引擎取默认值：微信 OCR 为 1（原图，自带模型对小字更准），系统 OCR 为 4（双三次放大，实测 6 倍反而变差）；也可以显式指定 1-6。输出里的坐标是**屏幕绝对像素**，可以直接拿去点。
+
+### bundle：生成微信 OCR 离线包（新增子命令）
+
+```bat
+wechat-automation.exe bundle                    :: 生成到 %LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle
+wechat-automation.exe bundle --out D:\ocr-bundle   :: 生成到指定目录
+wechat-automation.exe bundle --force           :: 覆盖旧包（只删自己管理的文件）
+wechat-automation.exe bundle --no-verify       :: 跳过生成后的自检
+wechat-automation.exe bundle --json            :: JSON 输出
+```
+
+从本机微信安装目录复制 `Weixin.exe`、`runtime\mmmojo_64.dll`、`plugin\wxocr.dll` 及插件模型（实测 16 个文件、约 55 MB）到一个独立目录，并写 `manifest.json`。`Weixin.exe` 只作为微信 OCR 子进程的宿主映像，不会启动微信客户端本体。
+
+生成后 `ocr` / `--visual` 的发现顺序是：环境变量 `WECHAT_AUTOMATION_OCR_BUNDLE` → 可执行文件旁的 `wechat-ocr-bundle\` → `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle` → 本机微信安装目录 → 系统 OCR。默认开启的自检会用离线包实际识别一张测试图，确认子进程只加载包内文件后才算成功。
 
 ## HTTP API
 
@@ -297,7 +313,7 @@ wechat-automation/
 ├─ Cargo.lock
 ├─ config.json.example     # 配置模板
 ├─ run.bat                 # 一条命令：构建 + 启动
-├─ install.ps1             # 安装：构建 + 生成配置 + 复制 SKILL.md 到技能目录
+├─ install.ps1             # 安装：构建 + 生成配置 +（-Bundle 可生成 OCR 离线包）+ 复制 SKILL.md 到技能目录
 ├─ SKILL.md                # Agent 技能说明（给 AI 助手看的用法）
 ├─ README.md
 ├─ docs/
@@ -319,6 +335,7 @@ wechat-automation/
    ├─ pb.rs                # protobuf lite（wxocr 的 mojo 消息编解码）
    ├─ ocr.rs               # OCR 引擎调度（微信内置优先，系统 OCR 回退）
    ├─ wxocr.rs             # 微信 4.x 内置 OCR（mmmojo IPC + 插件发现 + 子进程管理）
+   ├─ bundle.rs            # 微信 OCR 离线包生成（bundle 子命令）
    ├─ visual.rs            # 视觉兜底：截图 + OCR 驱动的搜索 / 核验 / 发送
    ├─ http_server.rs       # Winsock HTTP 服务端
    ├─ http_client.rs       # WinHTTP 客户端
@@ -348,7 +365,7 @@ wechat-automation/
 10. **健壮性**：HTTP 服务端有请求行 / 头 / 体上限（8 KiB / 64 KiB / 8 MiB）、30 秒 socket 超时、128 并发连接上限；`monitor` 子进程加入 Job Object，父进程异常退出时一并结束；注册控制台 Ctrl+C 处理，退出前停止队列。
 11. **SendKeys 花括号转义修正**：Python 版把文本里的 `{` / `}` 替换成 `{{` / `}}`（对 `uiautomation.SendKeys` 其实非法），Rust 版改用正确的 `{{}` / `{}}`，含花括号的文本不再报错。
 12. **panic 兜底**：发送 / 搜索 / 下载 / 路径解析入口都用 `catch_unwind` 包住（等价于 Python 的 `try/except`），分别返回 `SEND_TEXT_ERROR` / `SEND_IMAGE_ERROR` / `SEND_FILE_ERROR` / `CONTACT_SEARCH_ERROR` / `SESSION_ACTIVATE_ERROR` / `IMAGE_DOWNLOAD_ERROR` / `LOCAL_FILE_PATH_ERROR`；发送锁在 unwind 时也会解除 `BlockInput`，不会把鼠标锁死。
-13. **视觉兜底模式（原版没有的新能力）**：微信 4.2 在部分账号上 UIA 树只有 2 个后代控件，原版只能报错。Rust 版新增 `--visual` / `config.json` 的 `visual`：`BitBlt` 截屏 + 中文 OCR（优先用微信 4.x 自带的 wxocr 模型，零下载、原图识别；不可用时回退 `Windows.Media.Ocr`）+ `SendInput` 驱动完成搜索、标题核验、输入核验和发送；标题用相似度（阈值 0.7）容忍形近字。
+13. **视觉兜底模式（原版没有的新能力）**：微信 4.2 在部分账号上 UIA 树只有 2 个后代控件，原版只能报错。Rust 版新增 `--visual` / `config.json` 的 `visual`：`BitBlt` 截屏 + 中文 OCR（优先用微信 4.x 自带的 wxocr 模型，零下载、原图识别；不可用时回退 `Windows.Media.Ocr`）+ `SendInput` 驱动完成搜索、标题核验、输入核验和发送；标题用相似度（阈值 0.7）容忍形近字；`bundle` 子命令可把微信 OCR 所需文件打包成离线包，OCR 不再依赖本机安装的微信。
 
 ## 微信版本兼容与 doctor 排错
 

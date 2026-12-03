@@ -61,6 +61,9 @@ const SEARCH_MATCH_RATIO: f64 = 0.8;
 const INPUT_TOP_OFFSET: f64 = 195.0;
 /// 输入框底部工具栏距窗口底部的距离（像素），用于把工具栏排除出 OCR 区域。
 const INPUT_BOTTOM_OFFSET: f64 = 40.0;
+/// 粘贴前点击输入框的位置：窗口宽度比例 + 距窗口底部像素（落在文本区内，避开工具栏）。
+const INPUT_CLICK_X: f64 = 0.55;
+const INPUT_CLICK_OFFSET: f64 = 120.0;
 /// OCR 复核输入框内容时允许的最小字符覆盖率。
 const INPUT_MATCH_RATIO: f64 = 0.5;
 const IMAGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
@@ -197,6 +200,20 @@ impl Visual {
 
     fn window_rect(&self) -> Result<RECT, String> {
         win::window_rect(self.hwnd).ok_or_else(|| WINDOW_NOT_FOUND_MESSAGE.to_string())
+    }
+
+    /// 点击聊天输入框，确保随后的 Ctrl+V 落在输入框里。
+    /// 搜索并点击会话之后输入框通常会自己获得焦点，但只要用户动了一下鼠标
+    /// 或窗口，焦点就可能跑掉，粘贴内容会进到别处。
+    fn focus_input(&self) -> Result<(), StepError> {
+        let rect = self
+            .window_rect()
+            .map_err(|error| StepError::new("WINDOW_NOT_FOUND", error))?;
+        let x = rect.left as f64 + rect.width() as f64 * INPUT_CLICK_X;
+        let y = rect.top as f64 + rect.height() as f64 - INPUT_CLICK_OFFSET;
+        win::click_at(x.round() as i32, y.round() as i32, 0.05);
+        util::sleep(0.15);
+        self.require_foreground()
     }
 
     /// 截取窗口内按比例给出的区域，并放大用于 OCR。
@@ -420,6 +437,7 @@ impl Visual {
 
     fn send_text_step(&self, message: &str) -> Result<(), StepError> {
         self.require_foreground()?;
+        self.focus_input()?;
         if !clipboard::set_text(message) {
             return Err(StepError::new(
                 "CLIPBOARD_TEXT_FAILED",
@@ -494,6 +512,7 @@ impl Visual {
             ));
         }
         self.require_foreground()?;
+        self.focus_input()?;
         util::sleep(0.3);
         keys::send_keys_default("{Ctrl}v")
             .map_err(|error| StepError::new("SEND_IMAGE_ERROR", error))?;
@@ -526,6 +545,7 @@ impl Visual {
             ));
         }
         self.require_foreground()?;
+        self.focus_input()?;
         util::sleep(0.3);
         keys::send_keys_default("{Ctrl}v")
             .map_err(|error| StepError::new("SEND_FILE_ERROR", error))?;
@@ -1208,7 +1228,9 @@ fn print_ocr_help() {
     println!();
     println!("对微信窗口或图片执行 OCR，输出每行文字及其屏幕坐标，供视觉模式调参与排障。");
     println!("引擎：wechat = 微信自带的 OCR（微信 4.x 的 wxocr 组件，精度更高）；");
-    println!("      system = Windows 系统自带的 Windows.Media.Ocr；auto = 微信优先，失败回退系统。");
+    println!(
+        "      system = Windows 系统自带的 Windows.Media.Ocr；auto = 微信优先，失败回退系统。"
+    );
     println!();
     println!("选项:");
     println!("  --window             识别微信窗口（默认）");

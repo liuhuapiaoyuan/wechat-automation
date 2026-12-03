@@ -11,6 +11,7 @@ mod log;
 
 mod app;
 mod bootstrap;
+mod bundle;
 mod capture;
 mod cli;
 mod clipboard;
@@ -46,6 +47,7 @@ fn usage() {
     println!("  monitor   微信掉线监控（等价于 monitor.py）");
     println!("  doctor    只读诊断：打印 UI Automation 树，排查找不到微信控件的问题");
     println!("  ocr       视觉兜底：用微信内置 / Windows 系统 OCR 识别微信窗口/图片文字（调参与排障）");
+    println!("  bundle    生成微信内置 OCR 离线包（内置所需微信文件，不再依赖本机微信）");
     println!("  init      生成 config.json（随机 token），可加 --force / --port / --path");
     println!();
     println!("示例:");
@@ -53,6 +55,7 @@ fn usage() {
     println!("  wechat-automation send --to 文件传输助手 --content 你好 --json");
     println!("  wechat-automation doctor windows");
     println!("  wechat-automation ocr --window --lines");
+    println!("  wechat-automation bundle");
     println!("  wechat-automation init --port 8808");
 }
 
@@ -79,6 +82,7 @@ fn main() {
         "doctor" => doctor::run(&rest),
         "send" => cli::run(&rest),
         "ocr" => visual::run_ocr_cli(&rest),
+        "bundle" => bundle::run(&rest),
         "-h" | "--help" | "help" => {
             usage();
             0
@@ -86,7 +90,7 @@ fn main() {
         other if other.starts_with('-') => cli::run(&args),
         other => {
             eprintln!("未知子命令: {}", other);
-            eprintln!("可用子命令: serve | send | monitor | doctor | ocr | init");
+            eprintln!("可用子命令: serve | send | monitor | doctor | ocr | bundle | init");
             2
         }
     };

@@ -29,6 +29,7 @@
 | —（原版无此能力） | `src/ocr.rs` | **新增**：OCR 引擎调度（微信内置优先、系统 `Windows.Media.Ocr` 回退）、文本行归一化与相似度 |
 | —（原版无此能力） | `src/wxocr.rs` | **新增**：微信 4.x 内置 OCR（发现 `mmmojo.dll` 与 WeChatOcr 插件、拉起 `--type=wxocr` 子进程、mojo 握手与识别） |
 | —（原版无此能力） | `src/visual.rs` | **新增**：视觉兜底发送（截图 + OCR 定位/核验），`send --visual` 与 `ocr` 子命令的实现 |
+| —（原版无此能力） | `src/bundle.rs` | **新增**：微信 OCR 离线包生成（复制 `Weixin.exe` / `mmmojo_64.dll` / `wxocr.dll` 与模型，写 manifest 并自检），`bundle` 子命令的实现 |
 
 `src/wechat.rs` 是最重的一块（约 49 KB），它合并了 Python 版 `wechat_controller.py` 的完整流程；拆出来的 `uia.rs` / `keys.rs` / `clipboard.rs` / `image.rs` 只是把「怎么调 UIA」「怎么按键」「怎么放剪贴板」「怎么处理图片」四种底层能力分开，业务流程仍然集中在 `wechat.rs`，方便逐段对照原实现。
 
@@ -47,7 +48,7 @@
 | **Appium / selenium** | 原项目里的可选自动化通道 | 未移植 | 统一走 UIA；发送流程不依赖任何浏览器/移动端驱动 |
 | **pytest** | 测试 | `cargo test`（`#[cfg(test)]` 模块） | 覆盖 JSON、配置默认值、SendKeys 记号、MD5 等纯逻辑；端到端发送需真实微信，不写成自动化测试 |
 | —（视觉模式用） | 截图 | `src/capture.rs`：`GetDC` / `BitBlt` / `GetDIBits` | 32bpp top-down BGRA，与 OCR 的 `SoftwareBitmap(Bgra8)` 直接对接 |
-| —（视觉模式用） | 中文 OCR | `src/ocr.rs` + `src/wxocr.rs` + `src/pb.rs` + `src/winrt.rs`：优先微信 4.x 自带 wxocr（手写 mmmojo IPC + protobuf），回退系统 `Windows.Media.Ocr` | 不下载模型、不引入 crate；微信 OCR 直接复用本机已安装的 WeChatOcr 插件与模型，系统 OCR 只用系统已安装的中文识别组件 |
+| —（视觉模式用） | 中文 OCR | `src/ocr.rs` + `src/wxocr.rs` + `src/pb.rs` + `src/winrt.rs`：优先微信 4.x 自带 wxocr（手写 mmmojo IPC + protobuf），回退系统 `Windows.Media.Ocr` | 不下载模型、不引入 crate；微信 OCR 默认复用本机已安装的 WeChatOcr 插件与模型；`src/bundle.rs` 可把微信这些文件复制成离线包，之后 OCR 不再需要本机微信安装目录 |
 
 除此之外没有别的依赖。`Cargo.toml` 的 `[dependencies]` 保持为空，没有 `build.rs`，没有 vendored C 代码。
 
@@ -140,7 +141,7 @@
 
 OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「输」→「蝓」；微信 OCR 在实测中直接给出「文件传输助手」原文），所以比较前先 `normalize()`（去空格标点、常见繁简形归一），再允许相似度容错；容错只用于「核验」，搜索定位仍要求逐字匹配或高相似度，两道关都不放过歧义。
 
-`ocr_engine=auto` 时优先微信内置 OCR：从注册表 `HKCU\Software\Tencent\Weixin`（或 `WeChat`）的 `InstallPath`、`mmmojo.dll` 所在版本目录、`%APPDATA%\Tencent\xwechat\XPlugin\plugins\WeChatOcr\<ver>\extracted` 发现依赖，调用 mmmojo 的 `StartMMMojoEnvironment`，由它按 `EXE_PATH` / `app-path` / `type=wxocr` 参数拉起 `Weixin.exe` 子进程，经共享内存握手后发 protobuf 识别请求；识别完回收子进程。微信 OCR 不可用时自动回退 `Windows.Media.Ocr`。注意视觉线程不能调用 `SetThreadDesktop`（`win::attach_to_default_desktop()`）：先切到 `default` 桌面再初始化 mmmojo 会以 `0x80000003`（STATUS_BREAKPOINT）终止进程，`Visual::attach` 已刻意不调用它。
+`ocr_engine=auto` 时优先微信内置 OCR：从注册表 `HKCU\Software\Tencent\Weixin`（或 `WeChat`）的 `InstallPath`、`mmmojo.dll` 所在版本目录、`%APPDATA%\Tencent\xwechat\XPlugin\plugins\WeChatOcr\<ver>\extracted` 发现依赖，调用 mmmojo 的 `StartMMMojoEnvironment`，由它按 `EXE_PATH` / `app-path` / `type=wxocr` 参数拉起 `Weixin.exe` 子进程，经共享内存握手后发 protobuf 识别请求；识别完回收子进程。微信 OCR 不可用时自动回退 `Windows.Media.Ocr`。离线包（`bundle` 生成）优先于本机安装：发现顺序是环境变量 `WECHAT_AUTOMATION_OCR_BUNDLE` → exe 旁的 `wechat-ocr-bundle\` → `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle` → 本机微信安装目录；包内同样是 `Weixin.exe` + `runtime\mmmojo_64.dll` + `plugin\wxocr.dll`，所有传给子进程的路径都必须是绝对路径（mmmojo 子进程的工作目录与本进程不同，相对路径会导致子进程立即退出、握手超时）。注意视觉线程不能调用 `SetThreadDesktop`（`win::attach_to_default_desktop()`）：先切到 `default` 桌面再初始化 mmmojo 会以 `0x80000003`（STATUS_BREAKPOINT）终止进程，`Visual::attach` 已刻意不调用它。
 
 按键全部经过 `keys::send_keys` 的记号解释器，支持的记号与原版相同：`{Ctrl}f`、`{Ctrl}{Alt}w`、`{Ctrl}a{Back}`、`{Shift}{Enter}`；普通字符用 `SendInput` + `KEYEVENTF_UNICODE`，避免输入法状态影响。
 
@@ -176,6 +177,7 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「�
 | SendKeys 花括号转义用 `{{}` / `{}}` | Python 版的 `{{` / `}}` 对 `uiautomation.SendKeys` 非法，属于原版 bug 修正 |
 | 新增视觉兜底通道（截图 + 中文 OCR） | Python 版只走 UIA；微信 4.x 空树时原版直接失效，视觉通道是能力补充而非替代 |
 | 视觉模式优先用微信 4.x 自带 OCR，回退系统 OCR | 保持零依赖、零模型下载；微信 OCR 复用本机已安装的 WeChatOcr 插件与模型，系统 OCR 仅在微信 OCR 不可用时启用 |
+| 新增 `bundle` 子命令（微信 OCR 离线包） | 让 OCR 脱离本机微信安装目录：把 `Weixin.exe` / `mmmojo_64.dll` / `wxocr.dll` 与模型复制到独立目录，默认自检，之后可整目录拷到别的机器 |
 
 ## 4. 未移植内容
 
@@ -198,5 +200,6 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「�
 8. 故意把 `--to` 写成一个不存在的名字：应当得到 `CONTACT_NOT_FOUND` 而不是发错人。
 9. `wechat-automation.exe doctor`：确认「视觉兜底」段打印 OCR 引擎配置、`OCR 可用，识别语言: zh-Hans-CN`、默认放大倍数与微信窗口位置。
 10. `wechat-automation.exe ocr --window --lines`：确认能读到微信界面文字与屏幕坐标（这是视觉模式的排障入口）；再跑一次 `ocr --window --engine system --lines` 对比系统 OCR 结果。
-11. `send --visual --to 文件传输助手 --content 视觉模式测试 --json`：确认日志依次出现「视觉搜索命中」「聊天标题核验通过」「输入框内容核验通过」与 `{"code":"OK","success":true}`。
-12. 视觉模式下故意把前台切走（Alt+Tab）：应当得到 `WINDOW_NOT_FOREGROUND` 而不是发到别的窗口。
+11. `wechat-automation.exe bundle`：确认生成离线包并通过自检，`doctor` 的微信 OCR 来源变为「离线包」；随后 `ocr --image ... --engine wechat` 仍能识别。
+12. `send --visual --to 文件传输助手 --content 视觉模式测试 --json`：确认日志依次出现「视觉搜索命中」「聊天标题核验通过」「输入框内容核验通过」与 `{"code":"OK","success":true}`。
+13. 视觉模式下故意把前台切走（Alt+Tab）：应当得到 `WINDOW_NOT_FOREGROUND` 而不是发到别的窗口。

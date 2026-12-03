@@ -7,6 +7,7 @@ config.json
 
 # 参考材料：Python 原版克隆与 Windows SDK 头文件（不参与构建）
 .tmp/
+wechat-ocr-bundle/
 .refs/
 .zvec-grep/
 

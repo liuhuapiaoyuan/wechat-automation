@@ -17,7 +17,7 @@ description: "通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
   - 命令行（`send`）：一次发送一条，自动判断走 HTTP 还是直连 UI Automation，并打印真实结果（加 `--json` 输出结构化 JSON）。
 - 一条命令启动：`run.bat` 自动构建 release 并启动服务；首次运行自动生成 `config.json` 并打印随机 token。
 - 安全：只按**精确名称**匹配联系人与群；每次发送前核验当前会话标题；任何一步对不上就中止，绝不"猜一个最像的"发出去。
-- **视觉兜底（可选）**：当微信 4.x 的 UI Automation 树为空（某些账号 / 版本只暴露 2 个后代控件）时，用 `--visual`（或配置 `visual: true`）切换到「截图 + 中文 OCR」：OCR 定位搜索结果 → 点击 → OCR 核验会话标题 → 粘贴 → OCR 核验输入框 → 回车。不依赖 UIA，也不下载模型：优先用微信 4.x 自带的 wxocr 模型，不可用时回退 Windows 自带 OCR。
+- **视觉兜底（可选）**：当微信 4.x 的 UI Automation 树为空（某些账号 / 版本只暴露 2 个后代控件）时，用 `--visual`（或配置 `visual: true`）切换到「截图 + 中文 OCR」：OCR 定位搜索结果 → 点击 → OCR 核验会话标题 → 粘贴 → OCR 核验输入框 → 回车。不依赖 UIA，也不下载模型：优先用微信 4.x 自带的 wxocr 模型，不可用时回退 Windows 自带 OCR。`bundle` 子命令可把微信 OCR 需要的文件打包成离线包，之后 OCR 不再依赖本机安装的微信。
 - 守护：`monitor` 定时检测微信窗口，掉线时通过 WPush 推送到手机。
 - 诊断：`doctor` 只读地列出微信窗口与控件树，用于排查 UI Automation 环境。
 
@@ -41,7 +41,7 @@ description: "通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
 - Rust 工具链（`cargo`）只在需要从源码构建时需要；如果 `target\release\wechat-automation.exe` 已存在，可以跳过构建。
 - 控制台需要 UTF-8，否则中文会显示成乱码：`run.bat` 已内置 `chcp 65001`；手动打开 PowerShell 时请先执行 `chcp 65001`。
 - UI Automation 可用：精简系统 / Ghost 系统需要先开启一次 Windows「讲述人」以激活辅助功能。发送过程依赖真实的鼠标点击与键盘输入，远程桌面断开或锁屏时可能失败。
-- 视觉兜底模式（`--visual`）优先用微信 4.x 自带 OCR（自动从微信安装目录与 `%APPDATA%\Tencent\xwechat\XPlugin\plugins\WeChatOcr` 发现，无需安装）；微信 OCR 不可用时回退系统 OCR，这时需要系统安装「中文(简体)」OCR 语言组件（Windows 10/11 中文系统一般自带）。`doctor` 会打印当前可用的 OCR 引擎、语言与默认放大倍数。
+- 视觉兜底模式（`--visual`）优先用微信 4.x 自带 OCR（自动从微信安装目录与 `%APPDATA%\Tencent\xwechat\XPlugin\plugins\WeChatOcr` 发现，无需安装）；微信 OCR 不可用时回退系统 OCR，这时需要系统安装「中文(简体)」OCR 语言组件（Windows 10/11 中文系统一般自带）。`doctor` 会打印当前可用的 OCR 引擎、语言与默认放大倍数。发现顺序：环境变量 `WECHAT_AUTOMATION_OCR_BUNDLE` → exe 旁的 `wechat-ocr-bundle\` → `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle` → 本机微信安装目录；执行过一次 `bundle` 后，离线包优先。
 - 一个 token 只跑一个服务实例：同一台机器重复启动同一 token 的服务会互相抢队列，请先停掉旧实例。
 - 测试建议一律先发给 `文件传输助手`（这是自己给自己的会话，不会打扰别人）。
 
@@ -165,6 +165,19 @@ wechat-automation.exe send --to "文件传输助手" --content "视觉模式测�
 - 微信 OCR 不可用、只能回退系统 OCR 时，需要中文 OCR 语言组件；截图期间不要遮挡或最小化微信窗口。
 - 视觉模式比 UIA 慢（每步都要截图 + OCR；微信 OCR 约 1-2 秒一条，系统 OCR 4 倍放大时通常 4-8 秒一条）。
 - 想让它成为服务端队列的默认方式，在 `config.json` 里设 `"visual": true`。
+
+### 微信 OCR 离线包（`bundle`）
+
+让 OCR 彻底不依赖本机安装的微信：把微信自带的 `Weixin.exe`、`mmmojo_64.dll`、`wxocr.dll` 与模型复制成一个独立目录（约 55 MB）：
+
+```bat
+wechat-automation.exe bundle                    :: 默认生成到 %LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle
+wechat-automation.exe bundle --out D:\ocr-bundle   :: 指定目录
+wechat-automation.exe bundle --force           :: 覆盖旧包
+wechat-automation.exe bundle --json            :: JSON 输出
+```
+
+生成后 `ocr` 与 `--visual` 会优先用离线包；默认开启的自检会用离线包实际跑一次识别。`Weixin.exe` 只作为 OCR 子进程的宿主映像，不会启动微信本体；**发送消息仍然需要本机已登录的微信客户端**，离线包只消除 OCR 对微信安装目录的依赖。
 
 ### 三种动作的示例
 
@@ -492,7 +505,7 @@ wechat-automation.exe doctor
 1. 用视觉兜底：`send --visual ...`，或把 `config.json` 的 `visual` 设为 `true` 让服务端队列也走视觉模式；
 2. 换一个曾经开启过无障碍 / 讲述人的微信号登录。
 
-视觉模式排障用 `ocr --window --lines` 看 OCR 把每个字识别成了什么、坐标在哪；`ocr --engine system` 可对比系统 OCR 的结果，`ocr --engine wechat` 对比微信 OCR 的结果。`doctor` 会打印 OCR 引擎配置、默认识别语言与默认放大倍数。
+视觉模式排障用 `ocr --window --lines` 看 OCR 把每个字识别成了什么、坐标在哪；`ocr --engine system` 可对比系统 OCR 的结果，`ocr --engine wechat` 对比微信 OCR 的结果。`doctor` 会打印 OCR 引擎配置、默认识别语言与默认放大倍数。若想让 OCR 脱离本机微信，先跑一次 `bundle`，再用 `doctor` 确认「来源 离线包」。
 
 ## 目录结构
 
@@ -524,6 +537,7 @@ wechat-automation/
 │  ├─ pb.rs                  protobuf lite（wxocr 的 mojo 消息编解码）
 │  ├─ ocr.rs                 OCR 引擎调度（微信内置优先，系统 OCR 回退）
 │  ├─ wxocr.rs               微信 4.x 内置 OCR（mmmojo IPC + 插件发现）
+│  ├─ bundle.rs              微信 OCR 离线包生成（bundle 子命令）
 │  ├─ visual.rs              视觉兜底：截图 + OCR 的搜索 / 核验 / 发送
 │  ├─ keys.rs                SendKeys 记号解释器 + SendInput
 │  ├─ http_client.rs         HTTP 客户端（调本地 API / WPush）

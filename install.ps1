@@ -17,7 +17,8 @@
 param(
     [switch]$SkipBuild,
     [int]$Port = 8808,
-    [switch]$NoSkill
+    [switch]$NoSkill,
+    [switch]$Bundle
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,6 +43,11 @@ $ErrorActionPreference = "Stop"
 #@msg ConfigDone=配置已生成，token 已随机生成：
 #@msg ConfigFailed=生成 config.json 失败。可以直接运行 run.bat，服务首次启动时会自动创建配置。
 #@msg ConfigReadFailed=config.json 读取失败：
+#@msg StepBundle=生成微信 OCR 离线包（可选）
+#@msg BundleExists=离线包已存在，跳过：
+#@msg BundleCreating=正在复制微信 OCR 所需文件（约 55 MB）……
+#@msg BundleDone=离线包已生成并通过自检：
+#@msg BundleFailed=离线包生成失败（可稍后手动执行 bundle 重试）：
 #@msg StepSkill=安装 Agent 技能
 #@msg SkillDone=技能已安装：
 #@msg SkillSkipped=已按 -NoSkill 跳过技能安装。
@@ -204,7 +210,36 @@ else {
 }
 
 # ---------------------------------------------------------------------------
-# 4. 安装 Agent 技能
+# 4. 微信 OCR 离线包（只有 -Bundle 时生成，让 OCR 不再依赖本机微信安装目录）
+# ---------------------------------------------------------------------------
+if ($Bundle) {
+    Write-Step (Get-Text "StepBundle")
+    $BundleDir = Join-Path $env:LOCALAPPDATA "wechat-automation\wechat-ocr-bundle"
+    if (Test-Path -LiteralPath (Join-Path $BundleDir "Weixin.exe")) {
+        Write-Ok ((Get-Text "BundleExists") + " " + $BundleDir)
+    }
+    else {
+        Write-Host ("       " + (Get-Text "BundleCreating")) -ForegroundColor DarkGray
+        $BundleErrorAction = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & $ExePath bundle
+            $BundleExit = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $BundleErrorAction
+        }
+        if ($BundleExit -eq 0) {
+            Write-Ok ((Get-Text "BundleDone") + " " + $BundleDir)
+        }
+        else {
+            Write-Warn ((Get-Text "BundleFailed") + " " + $ExePath + " bundle")
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 5. 安装 Agent 技能
 # ---------------------------------------------------------------------------
 Write-Step (Get-Text "StepSkill")
 
@@ -228,7 +263,7 @@ else {
 }
 
 # ---------------------------------------------------------------------------
-# 5. 收尾
+# 6. 收尾
 # ---------------------------------------------------------------------------
 $ApiHost = "127.0.0.1"
 $ApiPort = $Port

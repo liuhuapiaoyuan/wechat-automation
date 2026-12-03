@@ -167,22 +167,139 @@ fn state() -> &'static Mutex<Shared> {
 }
 
 fn lock_state() -> std::sync::MutexGuard<'static, Shared> {
-    state().lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 // ---------------------------------------------------------------------------
 // installation discovery
 // ---------------------------------------------------------------------------
 
-struct Layout {
-    runtime_dir: PathBuf,
-    mmmojo: PathBuf,
-    exe: PathBuf,
-    app_dir: PathBuf,
+/// 微信内置 OCR 所需文件的来源。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutSource {
+    /// 由 wechat-automation bundle 生成的离线包。
+    Bundle,
+    /// 本机安装的微信客户端。
+    Installed,
 }
 
+impl LayoutSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            LayoutSource::Bundle => "离线包",
+            LayoutSource::Installed => "本机微信",
+        }
+    }
+}
+
+/// 拉起微信 OCR 子进程需要的四个路径。
+pub struct Layout {
+    pub runtime_dir: PathBuf,
+    pub mmmojo: PathBuf,
+    pub exe: PathBuf,
+    pub app_dir: PathBuf,
+    pub source: LayoutSource,
+}
+
+/// 放在可执行文件旁边即可离线使用的目录名。
+pub const BUNDLE_DIR_NAME: &str = "wechat-ocr-bundle";
+/// 显式指定离线包目录的环境变量（便于多份离线包共存）。
+pub const BUNDLE_ENV: &str = "WECHAT_AUTOMATION_OCR_BUNDLE";
+
 impl Layout {
-    fn discover() -> Result<Layout, String> {
+    /// 按优先级发现 OCR 所需文件：显式离线包、可执行文件旁边的便携包、默认
+    /// 离线包目录，最后才回退到本机安装的微信。
+    pub fn discover() -> Result<Layout, String> {
+        if let Some(dir) = std::env::var_os(BUNDLE_ENV) {
+            let root = PathBuf::from(dir);
+            return Self::discover_bundle(&root)
+                .map_err(|error| format!("环境变量 {} 指定的离线包不可用: {}", BUNDLE_ENV, error));
+        }
+        if let Some(root) = exe_dir().map(|dir| dir.join(BUNDLE_DIR_NAME)) {
+            if root.is_dir() {
+                match Self::discover_bundle(&root) {
+                    Ok(layout) => return Ok(layout),
+                    Err(error) => log_warn!(
+                        TARGET,
+                        "忽略不完整的便携离线包 {}: {}",
+                        root.display(),
+                        error
+                    ),
+                }
+            }
+        }
+        if let Some(root) = default_bundle_dir() {
+            if root.is_dir() {
+                match Self::discover_bundle(&root) {
+                    Ok(layout) => return Ok(layout),
+                    Err(error) => {
+                        log_warn!(TARGET, "忽略不完整的离线包 {}: {}", root.display(), error)
+                    }
+                }
+            }
+        }
+        Self::discover_installed()
+    }
+
+    /// 把相对路径补成绝对路径。不用 std::fs::canonicalize：它会带上
+    /// Windows 的 \\?\ 前缀，既不利于展示，个别老 API 也不认。
+    pub fn absolute(path: &Path) -> Result<PathBuf, String> {
+        if path.is_absolute() {
+            Ok(path.to_path_buf())
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(path))
+                .map_err(|error| format!("无法获取当前工作目录: {}", error))
+        }
+    }
+
+    /// 校验离线包目录：Weixin.exe、runtime 目录下的 mmmojo_64.dll、
+    /// plugin 目录下的 wxocr.dll。
+    pub fn discover_bundle(root: &Path) -> Result<Layout, String> {
+        // Weixin.exe 子进程由 mmmojo 拉起，工作目录与本进程不同，
+        // --app-path / --user-lib-dir 用相对路径会让子进程找不到插件而立刻退出。
+        let root = Self::absolute(root).map_err(|error| {
+            format!(
+                "离线包路径 {} 无法解析为绝对路径: {}",
+                root.display(),
+                error
+            )
+        })?;
+        let exe = root.join("Weixin.exe");
+        let runtime_dir = root.join("runtime");
+        let mmmojo = runtime_dir.join("mmmojo_64.dll");
+        let app_dir = root.join("plugin");
+        let plugin_dll = app_dir.join("wxocr.dll");
+        let mut missing: Vec<String> = Vec::new();
+        if !exe.is_file() {
+            missing.push(exe.display().to_string());
+        }
+        if !mmmojo.is_file() {
+            missing.push(mmmojo.display().to_string());
+        }
+        if !plugin_dll.is_file() {
+            missing.push(plugin_dll.display().to_string());
+        }
+        if !missing.is_empty() {
+            return Err(format!(
+                "离线包 {} 缺少文件: {}（可用 wechat-automation bundle 重新生成）",
+                root.display(),
+                missing.join("、")
+            ));
+        }
+        Ok(Layout {
+            runtime_dir,
+            mmmojo,
+            exe,
+            app_dir,
+            source: LayoutSource::Bundle,
+        })
+    }
+
+    /// 从本机安装的微信客户端发现 OCR 所需文件（也是 bundle 子命令的源）。
+    pub fn discover_installed() -> Result<Layout, String> {
         let install = install_dir().ok_or_else(|| {
             "未找到微信安装目录（读取注册表 InstallPath 与微信进程路径均失败）".to_string()
         })?;
@@ -207,6 +324,7 @@ impl Layout {
             mmmojo,
             exe,
             app_dir,
+            source: LayoutSource::Installed,
         })
     }
 
@@ -217,16 +335,25 @@ impl Layout {
     }
 }
 
+/// 当前可执行文件所在目录。
+pub fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(|dir| dir.to_path_buf()))
+}
+
+/// 默认离线包目录：LOCALAPPDATA 下的 wechat-automation/wechat-ocr-bundle。
+pub fn default_bundle_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|dir| dir.join("wechat-automation").join(BUNDLE_DIR_NAME))
+}
+
 fn install_dir() -> Option<PathBuf> {
-    for key in [
-        "Software\\Tencent\\Weixin",
-        "Software\\Tencent\\WeChat",
-    ] {
-        if let Some(path) = crate::win::read_registry_string(
-            crate::win::HKEY_CURRENT_USER,
-            key,
-            "InstallPath",
-        ) {
+    for key in ["Software\\Tencent\\Weixin", "Software\\Tencent\\WeChat"] {
+        if let Some(path) =
+            crate::win::read_registry_string(crate::win::HKEY_CURRENT_USER, key, "InstallPath")
+        {
             let candidate = PathBuf::from(path);
             if candidate.is_dir() {
                 return Some(candidate);
@@ -272,9 +399,7 @@ fn runtime_with_mmmojo(install: &Path) -> Option<(PathBuf, PathBuf)> {
         }
     }
     candidates.sort_by(|left, right| left.0.cmp(&right.0));
-    candidates
-        .pop()
-        .map(|(_, dir, dll)| (dir, dll))
+    candidates.pop().map(|(_, dir, dll)| (dir, dll))
 }
 
 fn find_weixin_exe(install: &Path) -> Option<PathBuf> {
@@ -702,7 +827,8 @@ fn launch_engine() -> Result<(), String> {
     let layout = Layout::discover()?;
     log_info!(
         TARGET,
-        "启动微信内置 OCR: 运行时={}, 插件={}",
+        "启动微信内置 OCR（{}）: 运行时={}, 插件={}",
+        layout.source.label(),
         layout.runtime_dir.display(),
         layout.app_dir.display()
     );
@@ -714,7 +840,8 @@ fn launch_engine() -> Result<(), String> {
                 .ok_or_else(|| format!("无法加载 {}", layout.mmmojo.display()))?;
             let loaded = Api::load(module)?;
             let _ = API.set(loaded);
-            API.get().ok_or_else(|| "加载 mmmojo 导出函数失败".to_string())?
+            API.get()
+                .ok_or_else(|| "加载 mmmojo 导出函数失败".to_string())?
         }
     };
 
@@ -937,7 +1064,8 @@ pub fn available() -> bool {
 pub fn describe() -> String {
     match Layout::discover() {
         Ok(layout) => format!(
-            "微信内置 OCR 可用（运行时 {}，插件 {}）",
+            "微信内置 OCR 可用（来源 {}；运行时 {}，插件 {}）",
+            layout.source.label(),
             layout.runtime_dir.display(),
             layout.app_dir.display()
         ),

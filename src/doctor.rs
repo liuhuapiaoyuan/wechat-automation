@@ -109,10 +109,25 @@ pub fn run(args: &[String]) -> i32 {
         Err(error) => println!("系统 OCR（回退引擎）不可用: {}", error),
     }
     println!("{}", crate::wxocr::describe());
+    match crate::wxocr::default_bundle_dir() {
+        Some(dir) => println!(
+            "OCR 离线包目录: {}（{}；wechat-automation bundle 可生成）",
+            dir.display(),
+            if dir.is_dir() {
+                "已生成"
+            } else {
+                "未生成"
+            }
+        ),
+        None => println!("OCR 离线包目录: 无法确定（LOCALAPPDATA 未设置，可用 bundle --out 指定）"),
+    }
     let configured = config::load()
         .map(|settings| settings.ocr_engine())
         .unwrap_or_else(|_| "auto".to_string());
-    println!("OCR 引擎配置: {}（auto = 微信优先，失败回退系统）", configured);
+    println!(
+        "OCR 引擎配置: {}（auto = 微信优先，失败回退系统）",
+        configured
+    );
     println!("OCR 默认放大: 微信引擎 1x / 系统引擎 4x（可用 config.json 的 ocr_scale 覆盖）");
     match win::find_wechat_window() {
         Some(hwnd) => {
