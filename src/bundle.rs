@@ -400,7 +400,7 @@ fn print_help() {
     println!();
     println!("把微信内置 OCR 真正需要的少数几个文件（Weixin.exe、mmmojo_64.dll、");
     println!("WeChatOcr 插件）复制成一个自包含的离线包。生成后即使本机没有安装微信，");
-    println!("视觉模式也能继续使用微信 OCR（微信未安装时会自动回退到 Windows 系统 OCR）。");
+    println!("视觉模式也能继续使用微信 OCR（连离线包都没有时才回退到 Windows 系统 OCR）。");
     println!();
     println!("选项:");
     println!("  --out <目录>     输出目录（默认为 LOCALAPPDATA 下的 wechat-automation/wechat-ocr-bundle）");
