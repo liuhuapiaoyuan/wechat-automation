@@ -47,13 +47,43 @@ description: "通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
 
 ### 找不到项目根目录时
 
-技能安装只复制 `SKILL.md`，仓库本身仍在原位置。若不确定仓库在哪：
+执行过 `install.ps1 -Global` 的话不需要仓库：直接运行 `wechat-automation`（已在 PATH），配置在 `%LOCALAPPDATA%\wechat-automation\config.json`。
+
+只装技能（没做全局安装）时，技能安装只复制 `SKILL.md`，仓库本身仍在原位置。若不确定仓库在哪：
 
 1. 看 `install.ps1` 结束时的输出（会打印仓库根目录）；
 2. 在磁盘上搜索 `wechat-automation.exe` 或 `config.json`；
 3. 或者用环境变量 `WECHAT_AUTOMATION_CONFIG` 直接指定配置文件。
 
 下文用 `REPO` 指代项目根目录（下文的 `%REPO%` 在 cmd 里表示同一个目录）。
+
+## 全局安装（推荐）
+
+装一次，之后在任意目录、任意终端都能直接用 `wechat-automation`：
+
+```powershell
+cd %REPO%
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Global
+```
+
+`-Global` 在常规安装的基础上多做三件事：
+
+1. 把 `wechat-automation.exe` 复制到 `%LOCALAPPDATA%\wechat-automation\wechat-automation.exe`；
+2. 把 `config.json` 复制到同一目录（已有则保留；程序优先读 exe 同目录的配置，所以从任意目录运行都会用这份全局配置）；
+3. 把该目录追加到**用户 PATH**（不覆盖已有 PATH，新开终端生效）。
+
+全局安装后的位置：
+
+| 项目 | 位置 |
+| --- | --- |
+| 可执行文件 | `%LOCALAPPDATA%\wechat-automation\wechat-automation.exe`（在 PATH 上，可直接写 `wechat-automation`） |
+| 配置 | `%LOCALAPPDATA%\wechat-automation\config.json` |
+| OCR 离线包 | `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle\`（由 `bundle` 或 `install.ps1 -Bundle` 生成） |
+| 日志 | 配置同目录（`log_file` 相对配置文件所在目录） |
+
+因此下文所有 `%REPO%\target\release\wechat-automation.exe` 都可以直接换成 `wechat-automation`，并且不需要再 `cd %REPO%`。只有没做全局安装时，才需要下面的仓库路径写法。
+
+全局安装只复制 exe + 配置，不复制仓库源码；`run.bat`、`cargo run` 等仍只在仓库里使用。升级时重新执行 `install.ps1 -Global` 即可。
 
 ## 快速开始（一条命令）
 
@@ -109,14 +139,18 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `-SkipBuild` | 跳过 `cargo build --release --offline`，直接使用已有的 exe |
 | `-Port 9000` | 首次生成 `config.json` 时使用的端口（默认 8808） |
 | `-NoSkill` | 只构建 / 准备配置，不把 `SKILL.md` 安装到技能目录 |
+| `-Bundle` | 生成微信 OCR 离线包，让 OCR 不再依赖本机安装的微信 |
+| `-Global` | 全局安装：复制 exe 与配置到 `%LOCALAPPDATA%\wechat-automation`，加入用户 PATH |
 
-脚本依次做五件事：
+脚本依次做这些事：
 
 1. 检查 `cargo`（缺失时给出中文错误并退出）；
 2. 在仓库根目录执行 `cargo build --release --offline`；
 3. `config.json` 不存在时执行 `wechat-automation.exe init --port <端口>`；
-4. 把 `SKILL.md` 复制到 `%USERPROFILE%\.agents\skills\wechat-automation\SKILL.md`；
-5. 打印启动方式、API 地址与发送测试消息的命令。
+4. （`-Bundle`）生成微信 OCR 离线包；
+5. （`-Global`）复制 exe 与配置到 `%LOCALAPPDATA%\wechat-automation`，并把该目录加入用户 PATH；
+6. 把 `SKILL.md` 复制到 `%USERPROFILE%\.agents\skills\wechat-automation\SKILL.md`；
+7. 打印启动方式、API 地址与发送测试消息的命令。
 
 脚本以 UTF-8（无 BOM）保存，兼容 Windows PowerShell 5.1 与 PowerShell 7：可执行部分全部是 ASCII，中文提示写成文件内的 `#@msg` 注释行，运行时按 UTF-8 读回本文件再显示，避免 5.1 按系统 ANSI 代码页误解码无 BOM 脚本。
 
@@ -133,7 +167,7 @@ wechat-automation send --to <联系人/群名> --content <文本|图片URL|本�
 | `--action <动作>` | `sendtext`（默认）、`sendpic`、`sendfile` |
 | `--json` | 输出 JSON 结果（字段 `action`、`code`、`message`、`success`、`to`，中文直出） |
 | `--api` | 强制走 HTTP 服务（要求 `config.json` 里有 token；失败不回退直连） |
-| `--no-api` | 强制直连 UI Automation，不走 HTTP |
+| `--no-api` | 强制直连（UI Automation，或 `--visual` 的截图 + OCR 路径），不走 HTTP |
 | `--lock-mouse` / `--no-lock-mouse` | 覆盖配置里的鼠标锁定开关 |
 | `--visual` | 跳过 UI Automation，用截图 + 中文 OCR 定位并发送（默认微信内置 OCR，回退系统 OCR；微信 4.x 空 UIA 树时使用） |
 | `-h` / `--help` | 打印用法 |

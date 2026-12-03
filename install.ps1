@@ -4,6 +4,7 @@
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
 #   .\install.ps1 -Port 9000
 #   .\install.ps1 -SkipBuild -NoSkill
+#   .\install.ps1 -Global          # 全局安装：复制 exe/config 到 %LOCALAPPDATA%\wechat-automation 并加入用户 PATH
 #
 # 本文件以 UTF-8（无 BOM）保存。Windows PowerShell 5.1 会把无 BOM 的脚本按系统
 # ANSI 代码页解码，直接写在代码里的中文会变成乱码、甚至导致整个脚本解析失败。
@@ -11,6 +12,8 @@
 # 这样 5.1 与 7 都能正确显示中文，同时文件保持无 BOM。
 #
 # 步骤：检查 cargo → cargo build --release --offline → 缺少配置时执行 init
+#       →（-Bundle）生成微信 OCR 离线包 →（-Global）复制 exe/config 到
+#       %LOCALAPPDATA%\wechat-automation 并加入用户 PATH
 #       → 把 SKILL.md 安装到 %USERPROFILE%\.agents\skills\wechat-automation
 
 [CmdletBinding()]
@@ -18,7 +21,8 @@ param(
     [switch]$SkipBuild,
     [int]$Port = 8808,
     [switch]$NoSkill,
-    [switch]$Bundle
+    [switch]$Bundle,
+    [switch]$Global
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,6 +52,18 @@ $ErrorActionPreference = "Stop"
 #@msg BundleCreating=正在复制微信 OCR 所需文件（约 55 MB）……
 #@msg BundleDone=离线包已生成并通过自检：
 #@msg BundleFailed=离线包生成失败（可稍后手动执行 bundle 重试）：
+#@msg StepGlobal=全局安装（exe + 配置 + PATH）
+#@msg GlobalHome=全局安装目录：
+#@msg GlobalExe=已复制可执行文件：
+#@msg GlobalExeExists=可执行文件已是最新，跳过复制：
+#@msg GlobalConfigCopied=已复制配置（保留原有 token）：
+#@msg GlobalConfigExists=目标目录已有配置，保留不动：
+#@msg GlobalConfigCreated=已生成默认配置：
+#@msg GlobalConfigFailed=生成默认配置失败（首次运行时会自动生成）：
+#@msg GlobalPathAdded=已把全局安装目录加入用户 PATH（新开终端后可直接用 wechat-automation）：
+#@msg GlobalPathExists=用户 PATH 已包含该目录：
+#@msg GlobalPathFailed=加入用户 PATH 失败（可直接用完整路径调用 exe）：
+#@msg GlobalPathTooLong=用户 PATH 已超过 2000 字符，未自动追加。请手动把该目录加入 PATH：
 #@msg StepSkill=安装 Agent 技能
 #@msg SkillDone=技能已安装：
 #@msg SkillSkipped=已按 -NoSkill 跳过技能安装。
@@ -59,6 +75,8 @@ $ErrorActionPreference = "Stop"
 #@msg SummaryToken=token 在 config.json 中，服务首次启动时也会打印到控制台。
 #@msg SummaryTest=发送测试消息（发给“文件传输助手”）：
 #@msg SummaryTip=更多用法见 SKILL.md 与 README.md。
+#@msg SummaryGlobal=全局命令（已在用户 PATH，新开终端后生效）：
+#@msg SummaryGlobalCmd=wechat-automation.exe send --to "文件传输助手" --content "安装完成" --json
 #@msg TestCommand=send --to "文件传输助手" --content "安装完成" --json
 
 # ---------------------------------------------------------------------------
@@ -239,7 +257,96 @@ if ($Bundle) {
 }
 
 # ---------------------------------------------------------------------------
-# 5. 安装 Agent 技能
+# 5. 全局安装：把 exe 与配置复制到 %LOCALAPPDATA%\wechat-automation，
+#    并把该目录追加到用户 PATH（新开终端后可直接用 wechat-automation）。
+#    配置放在 exe 旁边，所以从任意目录运行都会加载这份全局配置。
+# ---------------------------------------------------------------------------
+$GlobalExe = $null
+if ($Global) {
+    Write-Step (Get-Text "StepGlobal")
+
+    $LocalAppData = $env:LOCALAPPDATA
+    if (-not $LocalAppData) { $LocalAppData = [Environment]::GetFolderPath("LocalApplicationData") }
+    if (-not $LocalAppData) { $LocalAppData = Join-Path $env:USERPROFILE "AppData\Local" }
+    $GlobalHome = Join-Path $LocalAppData "wechat-automation"
+    New-Item -ItemType Directory -Path $GlobalHome -Force | Out-Null
+    Write-Ok ((Get-Text "GlobalHome") + " " + $GlobalHome)
+
+    $GlobalExe = Join-Path $GlobalHome "wechat-automation.exe"
+    $NeedCopy = $true
+    if (Test-Path -LiteralPath $GlobalExe) {
+        $SourceItem = Get-Item -LiteralPath $ExePath
+        $TargetItem = Get-Item -LiteralPath $GlobalExe
+        if ($SourceItem.Length -eq $TargetItem.Length -and
+            $SourceItem.LastWriteTimeUtc -eq $TargetItem.LastWriteTimeUtc) {
+            $NeedCopy = $false
+        }
+    }
+    if ($NeedCopy) {
+        Copy-Item -LiteralPath $ExePath -Destination $GlobalExe -Force
+        Write-Ok ((Get-Text "GlobalExe") + " " + $GlobalExe)
+    }
+    else {
+        Write-Ok ((Get-Text "GlobalExeExists") + " " + $GlobalExe)
+    }
+
+    # 配置与 exe 同目录：config.rs 优先读 exe 所在目录的 config.json。
+    $GlobalConfig = Join-Path $GlobalHome "config.json"
+    if (Test-Path -LiteralPath $GlobalConfig) {
+        Write-Ok ((Get-Text "GlobalConfigExists") + " " + $GlobalConfig)
+    }
+    elseif (Test-Path -LiteralPath $ConfigPath) {
+        Copy-Item -LiteralPath $ConfigPath -Destination $GlobalConfig -Force
+        Write-Ok ((Get-Text "GlobalConfigCopied") + " " + $GlobalConfig)
+    }
+    else {
+        try {
+            Push-Location -LiteralPath $GlobalHome
+            try { & $GlobalExe init --port $Port | Out-Null }
+            finally { Pop-Location }
+            if (Test-Path -LiteralPath $GlobalConfig) {
+                Write-Ok ((Get-Text "GlobalConfigCreated") + " " + $GlobalConfig)
+            }
+            else {
+                Write-Warn (Get-Text "GlobalConfigFailed")
+            }
+        }
+        catch {
+            Write-Warn ((Get-Text "GlobalConfigFailed") + " " + $_.Exception.Message)
+        }
+    }
+
+    # 追加到用户 PATH（不覆盖已有值，重复时跳过）。
+    try {
+        $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        if (-not $UserPath) { $UserPath = "" }
+        $AlreadyThere = $false
+        foreach ($Entry in $UserPath.Split(';')) {
+            $Trimmed = $Entry.Trim().TrimEnd('\')
+            if ($Trimmed -and $Trimmed.Equals($GlobalHome.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+                $AlreadyThere = $true
+                break
+            }
+        }
+        if ($AlreadyThere) {
+            Write-Ok ((Get-Text "GlobalPathExists") + " " + $GlobalHome)
+        }
+        elseif ($UserPath.Length -gt 2000) {
+            Write-Warn ((Get-Text "GlobalPathTooLong") + " " + $GlobalHome)
+        }
+        else {
+            $NewPath = if ($UserPath.Trim()) { $UserPath.TrimEnd(';') + ";" + $GlobalHome } else { $GlobalHome }
+            [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
+            Write-Ok ((Get-Text "GlobalPathAdded") + " " + $GlobalHome)
+        }
+    }
+    catch {
+        Write-Warn ((Get-Text "GlobalPathFailed") + " " + $_.Exception.Message)
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 6. 安装 Agent 技能
 # ---------------------------------------------------------------------------
 Write-Step (Get-Text "StepSkill")
 
@@ -263,7 +370,7 @@ else {
 }
 
 # ---------------------------------------------------------------------------
-# 6. 收尾
+# 7. 收尾
 # ---------------------------------------------------------------------------
 $ApiHost = "127.0.0.1"
 $ApiPort = $Port
@@ -284,7 +391,14 @@ Write-Host ("  1) " + (Get-Text "SummaryStart") + " " + (Join-Path $Root "run.ba
 Write-Host ("  2) " + (Get-Text "SummaryApi") + "    http://" + $ApiHost + ":" + $ApiPort + "/")
 Write-Host ("  3) " + (Get-Text "SummaryToken"))
 Write-Host ("  4) " + (Get-Text "SummaryTest"))
-Write-Host ("     " + $ExePath + " " + (Get-Text "TestCommand"))
+if ($GlobalExe) {
+    Write-Host ("     " + $GlobalExe + " " + (Get-Text "TestCommand"))
+    Write-Host ("  " + (Get-Text "SummaryGlobal"))
+    Write-Host ("     " + (Get-Text "SummaryGlobalCmd"))
+}
+else {
+    Write-Host ("     " + $ExePath + " " + (Get-Text "TestCommand"))
+}
 Write-Host ("  " + (Get-Text "SummaryTip"))
 Write-Host ""
 

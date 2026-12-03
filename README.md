@@ -53,6 +53,40 @@ cargo build --release
 
 开发时也可以直接 `cargo run --release -- serve`（默认子命令就是 `serve`，会先自动生成配置）。首次在目标机器上部署，建议先跑一次 `doctor` 确认本机 UI Automation 正常。
 
+## 安装
+
+在仓库根目录执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+可选参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `-SkipBuild` | 跳过 `cargo build --release --offline`，直接用已有的 exe |
+| `-Port 9000` | 首次生成 `config.json` 时使用的端口（默认 8808） |
+| `-Bundle` | 生成微信 OCR 离线包（OCR 不再依赖本机安装的微信） |
+| `-Global` | 全局安装：复制 exe 与配置到 `%LOCALAPPDATA%\wechat-automation`，并加入用户 PATH |
+| `-NoSkill` | 不把 `SKILL.md` 复制到 `%USERPROFILE%\.agents\skills\wechat-automation` |
+
+`install.ps1 -Global` 之后的全局布局：
+
+| 项目 | 位置 |
+| --- | --- |
+| 可执行文件 | `%LOCALAPPDATA%\wechat-automation\wechat-automation.exe`（新开终端后可直接用 `wechat-automation`） |
+| 配置 | `%LOCALAPPDATA%\wechat-automation\config.json`（程序优先读 exe 同目录的配置） |
+| OCR 离线包 | `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle\`（由 `bundle` 或 `-Bundle` 生成） |
+| 技能 | `%USERPROFILE%\.agents\skills\wechat-automation\SKILL.md` |
+
+全局安装后，可以在任意目录直接运行：
+
+```bat
+wechat-automation.exe doctor
+wechat-automation.exe send --to "文件传输助手" --content "安装完成" --json
+```
+
 ## 一条命令启动
 
 ```bat
@@ -313,7 +347,7 @@ wechat-automation/
 ├─ Cargo.lock
 ├─ config.json.example     # 配置模板
 ├─ run.bat                 # 一条命令：构建 + 启动
-├─ install.ps1             # 安装：构建 + 生成配置 +（-Bundle 可生成 OCR 离线包）+ 复制 SKILL.md 到技能目录
+├─ install.ps1             # 安装：构建 + 生成配置 +（-Bundle 生成 OCR 离线包）+（-Global 全局安装）+ 复制 SKILL.md 到技能目录
 ├─ SKILL.md                # Agent 技能说明（给 AI 助手看的用法）
 ├─ README.md
 ├─ docs/
