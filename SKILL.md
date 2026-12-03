@@ -86,6 +86,14 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Global
 
 全局安装只复制 exe + 配置，不复制仓库源码；`run.bat`、`cargo run` 等仍只在仓库里使用。升级时重新执行 `install.ps1 -Global` 即可。
 
+也可以直接用 [skills](https://github.com/vercel-labs/skills) CLI 安装这个仓库（仓库根目录就是 `SKILL.md`）：
+
+```bat
+npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
+```
+
+技能安装只复制 `SKILL.md`，不含 exe；发送仍需要上面的全局安装（或把 exe 放进 `PATH`）。
+
 ## 快速开始（一条命令）
 
 ```bat

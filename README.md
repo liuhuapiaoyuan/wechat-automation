@@ -87,6 +87,22 @@ wechat-automation.exe doctor
 wechat-automation.exe send --to "文件传输助手" --content "安装完成" --json
 ```
 
+### 作为技能安装（npx skills）
+
+仓库根目录就是 `SKILL.md`，[skills](https://github.com/vercel-labs/skills) CLI 能直接识别，装技能不用先构建：
+
+```bat
+:: 先看看仓库里有哪些技能
+npx skills add liuhuapiaoyuan/wechat-automation --list
+
+:: 全局安装（复制到 ~/.agents/skills 并链接到各个 agent 目录）
+npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
+```
+
+技能里描述的是 `wechat-automation` 的用法；真正发送仍需要本机有可执行文件（`install.ps1 -Global`，或把 `target\release\wechat-automation.exe` 放进 `PATH`）和已登录的微信。
+
+GitHub 仓库：<https://github.com/liuhuapiaoyuan/wechat-automation>
+
 ## 一条命令启动
 
 ```bat
