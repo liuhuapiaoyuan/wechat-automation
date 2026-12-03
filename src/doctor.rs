@@ -131,24 +131,39 @@ pub fn run(args: &[String]) -> i32 {
     println!("OCR 默认放大: 微信引擎 1x / 系统引擎 4x（可用 config.json 的 ocr_scale 覆盖）");
     match win::find_wechat_window() {
         Some(hwnd) => {
+            let visible = win::is_window_visible(hwnd);
+            let iconic = win::is_iconic(hwnd);
             println!(
-                "微信窗口: 0x{:X} class={:?} name={:?} 可见={}",
+                "微信窗口: 0x{:X} class={:?} name={:?} 可见={} 最小化={}",
                 hwnd,
                 win::window_class_name(hwnd),
                 win::window_text(hwnd),
-                win::is_window_visible(hwnd)
+                visible,
+                iconic
             );
-            match win::window_rect(hwnd) {
-                Some(rect) => println!(
-                    "视觉窗口位置: ({}, {})-({}, {}) {}x{}",
-                    rect.left,
-                    rect.top,
-                    rect.right,
-                    rect.bottom,
-                    rect.width(),
-                    rect.height()
-                ),
-                None => println!("视觉窗口位置: <不可用>"),
+            // 最小化 / 托盘的窗口几何是占位值（-32000 附近），直接打印会误导。
+            if iconic || !visible {
+                println!(
+                    "视觉窗口位置: （{}，视觉模式会自动还原窗口后再截图）",
+                    if iconic {
+                        "已最小化"
+                    } else {
+                        "当前不可见/在托盘"
+                    }
+                );
+            } else {
+                match win::window_rect(hwnd) {
+                    Some(rect) => println!(
+                        "视觉窗口位置: ({}, {})-({}, {}) {}x{}",
+                        rect.left,
+                        rect.top,
+                        rect.right,
+                        rect.bottom,
+                        rect.width(),
+                        rect.height()
+                    ),
+                    None => println!("视觉窗口位置: <不可用>"),
+                }
             }
         }
         None => println!("微信窗口: 未找到"),

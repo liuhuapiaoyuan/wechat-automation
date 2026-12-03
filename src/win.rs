@@ -682,6 +682,12 @@ pub fn set_foreground_window(hwnd: HWND) -> bool {
 /// Foreground activation that also works when the caller is not the
 /// foreground process (SetForegroundWindow alone is refused by the foreground
 /// lock, which would send every later keystroke to the wrong window).
+/// 窗口是否处于最小化状态。最小化窗口的 GetWindowRect / DWM 边框是 -32000 附近的
+/// 占位值，读到它们不代表真实几何位置；视觉模式会先还原窗口再截图。
+pub fn is_iconic(hwnd: HWND) -> bool {
+    unsafe { IsIconic(hwnd) != 0 }
+}
+
 pub fn activate_window(hwnd: HWND) -> bool {
     if hwnd == 0 {
         return false;
@@ -1407,4 +1413,3 @@ pub fn process_image_path(pid: u32) -> Option<PathBuf> {
         Some(PathBuf::from(text))
     }
 }
-

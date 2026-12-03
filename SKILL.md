@@ -193,7 +193,7 @@ wechat-automation send --to <联系人/群名> --content <文本|图片URL|本�
 wechat-automation.exe send --to "文件传输助手" --content "视觉模式测试" --visual --json
 ```
 
-流程完全绕开 UIA：激活窗口 → `Ctrl+F` → 粘贴名称 → 截屏 + 中文 OCR 找到搜索结果 → 点击 → OCR 核验顶部会话标题 → 粘贴内容 → OCR 核验输入框里确有内容 → 回车。OCR 默认走微信 4.x 自带模型（原图识别，约 1 秒一次），微信 OCR 不可用时回退系统 OCR（4 倍放大）。任何一步核验不过都会中止（`CONTACT_NOT_FOUND` / `AMBIGUOUS_CONTACT` / `TARGET_VERIFY_FAILED` / `INPUT_NOT_CONFIRMED`），不会误发。
+流程完全绕开 UIA：激活窗口 → `Ctrl+F` → 粘贴名称 → 截屏 + 中文 OCR 找到搜索结果 → 点击 → OCR 核验顶部会话标题 → 粘贴内容 → OCR 核验输入框里确有内容 → 回车。OCR 默认走微信 4.x 自带模型（原图识别，约 1 秒一次），微信 OCR 不可用时回退系统 OCR（4 倍放大）。任何一步核验不过都会中止（`CONTACT_NOT_FOUND` / `AMBIGUOUS_CONTACT` / `TARGET_VERIFY_FAILED` / `INPUT_NOT_CONFIRMED`），不会误发。微信最小化到任务栏或隐藏到托盘也不需要手动还原：视觉模式激活窗口时会自动 `ShowWindow(SW_RESTORE)`，`doctor` 会把这种状态显示为「已最小化 / 在托盘」。
 
 候选的挑选顺序（不是“最像就点”）：
 
