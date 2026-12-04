@@ -856,6 +856,30 @@ impl Visual {
         }
     }
 
+    /// 微信 4.x 的 Ctrl+F 不会打开搜索浮层；回落到「点击左上角搜索框」。
+    /// 返回 true 表示找到了搜索框并已点击。
+    fn click_search_box(&self) -> bool {
+        let found = self
+            .ocr_fraction(0.0, 0.03, 0.30, 0.07)
+            .ok()
+            .and_then(|(frame, text)| {
+                text.lines
+                    .iter()
+                    .find(|line| line.normalized().contains("搜索"))
+                    .map(|line| {
+                        let (cx, cy) = line.center();
+                        frame.screen_point(cx, cy)
+                    })
+            });
+        if let Some((sx, sy)) = found {
+            log_info!(TARGET, "Ctrl+F 未打开搜索，回落到点击搜索框 ({}, {})", sx, sy);
+            click_and_restore(sx, sy, 0.45);
+            util::sleep(0.25);
+            return true;
+        }
+        false
+    }
+
     fn search_contact_step(&self, name: &str) -> Result<(String, String), StepError> {
         let target = ocr::normalize(name);
         if target.is_empty() {
@@ -866,6 +890,7 @@ impl Visual {
         keys::send_keys_default("{Ctrl}f")
             .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
         util::sleep(0.4);
+        self.click_search_box();
         keys::send_keys_default("{Ctrl}a{Back}")
             .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
         util::sleep(0.15);
