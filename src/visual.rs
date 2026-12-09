@@ -1363,6 +1363,19 @@ mod tests {
     }
 
     #[test]
+    fn shot_policy_skips_errors_unrelated_to_window() {
+        // 参数 / 输入类错误与画面无关，不该白拍一张图。
+        assert!(!should_attach_shot("INVALID_CONTACT"));
+        assert!(!should_attach_shot("EMPTY_CONTENT"));
+        assert!(!should_attach_shot("FILE_NOT_FOUND"));
+        // 窗口状态类错误才需要让宿主看一眼现场。
+        assert!(should_attach_shot("CONTACT_NOT_FOUND"));
+        assert!(should_attach_shot("AMBIGUOUS_CONTACT"));
+        assert!(should_attach_shot("TARGET_VERIFY_FAILED"));
+        assert!(should_attach_shot("INPUT_NOT_CONFIRMED"));
+    }
+
+    #[test]
     fn choose_candidate_reports_closest_when_nothing_passes() {
         let weak = vec![candidate("双源ct", Section::Other, 0.5, 100.0)];
         let error = choose_candidate(&weak, "双源-ERP", &None).expect_err("nothing");
