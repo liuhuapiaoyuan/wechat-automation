@@ -34,6 +34,8 @@ $ErrorActionPreference = "Stop"
 #@msg StepEnv=检查运行环境
 #@msg CargoFound=已找到 cargo：
 #@msg CargoMissing=未找到 cargo。请先安装 Rust 工具链（https://rustup.rs），重新打开终端后再运行本脚本。
+#@msg CargoMissingBundled=未找到 cargo，改用技能自带的预编译 exe（不编译）。
+#@msg UseBundled=使用预编译 exe：
 #@msg PortInvalid=端口无效，必须是 1-65535 之间的整数：
 #@msg StepBuild=编译 release 版本（cargo build --release --offline）
 #@msg BuildHint=首次编译需要一两分钟，请稍候。
@@ -146,15 +148,26 @@ if ($Port -lt 1 -or $Port -gt 65535) {
     exit 2
 }
 
+$BundledExe = Join-Path $Root "skills\wechat-automation\bin\wechat-automation.exe"
+
 $CargoPath = $null
 if (-not $SkipBuild) {
     $CargoCommand = Get-Command cargo -ErrorAction SilentlyContinue
     if (-not $CargoCommand) {
-        Write-Fail (Get-Text "CargoMissing")
-        exit 1
+        # 没有 Rust 工具链也能装：技能目录里带着预编译 exe
+        if (Test-Path -LiteralPath $BundledExe) {
+            Write-Warn (Get-Text "CargoMissingBundled")
+            $SkipBuild = $true
+        }
+        else {
+            Write-Fail (Get-Text "CargoMissing")
+            exit 1
+        }
     }
-    $CargoPath = $CargoCommand.Source
-    Write-Ok ((Get-Text "CargoFound") + " " + $CargoPath)
+    else {
+        $CargoPath = $CargoCommand.Source
+        Write-Ok ((Get-Text "CargoFound") + " " + $CargoPath)
+    }
 }
 
 $ExePath = Join-Path $Root "target\release\wechat-automation.exe"
@@ -191,8 +204,14 @@ else {
 }
 
 if (-not (Test-Path -LiteralPath $ExePath)) {
-    Write-Fail ((Get-Text "ExeMissing") + " " + $ExePath)
-    exit 1
+    if (Test-Path -LiteralPath $BundledExe) {
+        $ExePath = $BundledExe
+        Write-Ok ((Get-Text "UseBundled") + " " + $ExePath)
+    }
+    else {
+        Write-Fail ((Get-Text "ExeMissing") + " " + $ExePath)
+        exit 1
+    }
 }
 
 # ---------------------------------------------------------------------------

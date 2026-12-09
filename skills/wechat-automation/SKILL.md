@@ -30,7 +30,7 @@ description: 通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
 
 ## 1. 前提与健康检查
 
-前提：微信 PC 客户端已启动并登录（4.x 优先）；`wechat-automation.exe` 已构建，位于 PATH、`%LOCALAPPDATA%\wechat-automation\` 或仓库 `target\release\`（脚本按「仓库 → LOCALAPPDATA → PATH」自动挑选**带 mcp 子命令**的那份）。
+前提：微信 PC 客户端已启动并登录（4.x 优先）。`wechat-automation.exe` 技能目录里自带（`bin\wechat-automation.exe`，静态链接，不需要 Rust 或 VC++ 运行库）；脚本按「技能 `bin\` → 仓库 `target\release\` → `%LOCALAPPDATA%\wechat-automation\` → PATH」自动挑选**带 mcp 子命令**的那份，所以装完技能就能用。
 
 ```powershell
 # 一次看清三块能力
@@ -213,10 +213,10 @@ cargo build --release
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Global    # 复制 exe/配置到 %LOCALAPPDATA%，加入 PATH，并把 skills\wechat-automation 装进 ~\.agents\skills
 ```
 
-只想要技能本体（不构建、不装 exe）时，用 [skills](https://github.com/vercel-labs/skills) CLI 直接装本目录：
+**没装 Rust 也能用**：技能目录自带预编译 exe（`bin\wechat-automation.exe`，约 1.7 MB，静态 CRT），`install.ps1` 找不到 cargo 时会自动改用这份；或者直接用 skills CLI 装技能即可：
 
 ```powershell
-npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy    # 全局；装好的目录里只有 SKILL.md + scripts\wechat.ps1
+npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy    # 全局；装好的目录含 SKILL.md + scripts\wechat.ps1 + bin\wechat-automation.exe
 ```
 
 `install.ps1` 参数：`-SkipBuild`、`-Port 9000`、`-NoSkill`、`-Bundle`（生成微信 OCR 离线包）、`-Global`（全局安装 + 安装技能目录）。

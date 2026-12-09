@@ -1,0 +1,4 @@
+# 预编译产物要能在没装 VC++ 运行库的机器上直接跑，所以静态链接 CRT。
+# （未装 Rust 的用户直接使用 skills/wechat-automation/bin/ 里的 exe，不需要关心这段配置）
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

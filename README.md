@@ -37,7 +37,7 @@
 ## 环境要求
 
 - Windows 10 / 11 x64
-- Rust 1.70+（用 rustup 安装即可，不需要额外组件）
+- Rust 1.70+（**仅从源码构建时需要**；直接用技能目录自带的预编译 `skills\wechat-automation\bin\wechat-automation.exe` 不需要 Rust，也不需要 VC++ 运行库）
 - 微信 PC 客户端 4.x（3.x 有回退路径，见下文）
 - 已登录的微信桌面客户端（发送动作发生在真实客户端上）
 - 视觉兜底模式（`--visual`）优先用**微信 4.x 自带的 OCR**：直接从微信安装目录与 `%APPDATA%\Tencent\xwechat\XPlugin\plugins\WeChatOcr` 发现 `mmmojo.dll`、`wxocr.dll` 和模型，不需要下载任何东西。微信 OCR 不可用时自动回退系统 `Windows.Media.Ocr`，这时需要系统安装「中文(简体)」的 OCR 语言组件（Windows 10/11 中文系统一般自带；可在「设置 → 时间和语言 → 语言和区域 → 中文(简体) → 语言选项 → 可选功能」里添加「光学字符识别」）。`wechat-automation doctor` 会打印当前生效的 OCR 引擎与语言。
@@ -49,7 +49,9 @@
 cargo build --release
 ```
 
-产物：`target\release\wechat-automation.exe`。
+产物：`target\release\wechat-automation.exe`。`.cargo\config.toml` 里开了 `+crt-static`，静态链接 CRT，拷到没装 VC++ 运行库的机器也能直接跑。
+
+仓库同时提交了一份用同样配置编译的预编译版本：`skills\wechat-automation\bin\wechat-automation.exe`（约 1.7 MB）。`npx skills add` 会把它随技能一起拷走，所以**没装 Rust 的机器装完技能就能用**。
 
 开发时也可以直接 `cargo run --release -- serve`（默认子命令就是 `serve`，会先自动生成配置）。首次在目标机器上部署，建议先跑一次 `doctor` 确认本机 UI Automation 正常。
 
@@ -80,6 +82,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | OCR 离线包 | `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle\`（由 `bundle` 或 `-Bundle` 生成） |
 | 技能 | `%USERPROFILE%\.agents\skills\wechat-automation\`（整目录：`SKILL.md` + `scripts\`） |
 | 技能脚本 | `%USERPROFILE%\.agents\skills\wechat-automation\scripts\wechat.ps1`（`-NoSkill` 时跳过） |
+| 预编译 exe | `skills\wechat-automation\bin\wechat-automation.exe`（技能目录自带，`npx skills add` 也会拷走；没装 Rust 也能用） |
 
 全局安装后，可以在任意目录直接运行：
 
@@ -90,7 +93,7 @@ wechat-automation.exe send --to "文件传输助手" --content "安装完成" --
 
 ### 作为技能安装（npx skills）
 
-技能在 `skills/wechat-automation/` 里（`SKILL.md` + 一行式脚本），[skills](https://github.com/vercel-labs/skills) CLI 会把它识别为**一个**安装单元，装技能不用先构建、也不会把整个 Rust 仓库塞进技能目录：
+技能在 `skills/wechat-automation/` 里（`SKILL.md` + `scripts/wechat.ps1` + 预编译 `bin/wechat-automation.exe`），[skills](https://github.com/vercel-labs/skills) CLI 会把它识别为**一个**安装单元，装技能不用先构建、也不会把整个 Rust 仓库塞进技能目录：
 
 ```bat
 :: 先看看仓库里有哪些技能
@@ -103,9 +106,15 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
 npx skills add .\skills\wechat-automation -y
 ```
 
-装好的目录里只有 `SKILL.md` 与 `scripts/wechat.ps1`（技能目录即安装边界），本地路径安装同理：`npx skills add . -y`。
+装好的目录里是 `SKILL.md`、`scripts/wechat.ps1` 和 `bin/wechat-automation.exe`（技能目录即安装边界，整个目录约 1.8 MB）。脚本会**优先**用 `bin\` 里的预编译 exe，所以装完就能直接跑：
 
-技能里描述的是 `wechat-automation` 的用法；真正发送仍需要本机有可执行文件（`install.ps1 -Global`，或把 `target\release\wechat-automation.exe` 放进 `PATH`）和已登录的微信。
+```powershell
+~\.agents\skills\wechat-automation\scripts\wechat.ps1 status
+```
+
+不需要 Rust 工具链，也不需要预先把 exe 放进 `PATH`；只有在 `bin\` 缺失时才会回退到 `target\release`、`%LOCALAPPDATA%\wechat-automation` 和 `PATH`。
+
+技能里描述的是 `wechat-automation` 的用法；真正发送仍需要本机登录的微信客户端（读本地库、发送动作都发生在本机真实客户端上）。
 
 ### Agent 快速用法（MCP 工具 / 一行式脚本）
 
@@ -488,6 +497,8 @@ wechat-automation/
 ├─ skills/
 │  └─ wechat-automation/   # 技能目录（npx skills add 的安装单元）
 │     ├─ SKILL.md          # Agent 技能说明（给 AI 助手看的用法）
+│     ├─ bin/
+│     │  └─ wechat-automation.exe  # 预编译 exe（静态 CRT，无需 Rust / VC++ 运行库）
 │     └─ scripts/
 │        └─ wechat.ps1     # 一行式脚本：status / unread / read / send
 ├─ README.md

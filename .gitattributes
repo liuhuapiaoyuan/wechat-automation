@@ -1,0 +1,6 @@
+# 二进制产物：避免 autocrlf / 文本处理破坏 exe
+*.exe binary
+*.dll binary
+*.png binary
+*.jpg binary
+*.ico binary

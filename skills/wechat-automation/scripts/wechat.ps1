@@ -78,6 +78,10 @@ function Resolve-WechatExe {
     # 旧版 exe 可能裸在 PATH / LOCALAPPDATA 里（没有 mcp 子命令），按能力挑。
     $candidates = New-Object System.Collections.Generic.List[string]
     if ($PSScriptRoot) {
+        # 技能目录自带的预编译 exe：npx skills add / install.ps1 装出来的目录里就有，无需 Rust
+        $candidates.Add((Join-Path $PSScriptRoot '..\bin\wechat-automation.exe'))
+        # 仓库内开发：skills\<name>\scripts → 仓库根 target\release（旧布局也保留）
+        $candidates.Add((Join-Path $PSScriptRoot '..\..\..\target\release\wechat-automation.exe'))
         $candidates.Add((Join-Path $PSScriptRoot '..\target\release\wechat-automation.exe'))
     }
     if ($env:LOCALAPPDATA) {
@@ -90,7 +94,7 @@ function Resolve-WechatExe {
             return (Resolve-Path -LiteralPath $c).Path
         }
     }
-    throw "no wechat-automation.exe with 'mcp' support found (tried PATH, %LOCALAPPDATA%\wechat-automation, repository target\release). Build: cargo build --release && install.ps1 -Global, or pass -Exe <path>."
+    throw "no wechat-automation.exe with 'mcp' support found (tried skill bin\, repository target\release, %LOCALAPPDATA%\wechat-automation, PATH). Pass -Exe <path>, or run install.ps1 -Global."
 }
 
 function New-ToolArguments {
