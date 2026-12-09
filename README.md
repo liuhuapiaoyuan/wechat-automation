@@ -536,7 +536,11 @@ wechat-automation/
    ├─ wxocr.rs             # 微信 4.x 内置 OCR（mmmojo IPC + 插件发现 + 子进程管理）
    ├─ bundle.rs            # 微信 OCR 离线包生成（bundle 子命令）
    ├─ visual.rs            # 视觉兜底：截图 + OCR 驱动的搜索 / 核验 / 发送
-   ├─ shot.rs              # screenshot 子命令：把窗口截图交给宿主的多模态模型（只截图不识别）
+   ├─ shot/                # screenshot 子命令：把窗口截图交给宿主的多模态模型（只截图不识别）
+   │  ├─ mod.rs            #   Shot 结构与 capture 编排
+   │  ├─ target.rs         #   Frame / Region 类型与 CLI、MCP 共用的解析校验
+   │  ├─ capture.rs        #   窗口截图、落盘与历史清理
+   │  └─ cli.rs            #   screenshot 子命令参数与输出
    ├─ http_server.rs       # Winsock HTTP 服务端
    ├─ http_client.rs       # WinHTTP 客户端
    ├─ json.rs              # JSON 解析与序列化

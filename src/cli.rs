@@ -202,94 +202,63 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
 }
 
 fn output(options: &Options, success: bool, code: &str, message: &str) {
-    output_full(options, success, code, message, &[], None, None);
+    let result = if success {
+        crate::wechat::SendResult::ok(message)
+    } else {
+        crate::wechat::SendResult::fail(code, message)
+    };
+    output_result(options, &result);
 }
 
-/// 带候选信息的输出：JSON 模式附加 candidates / resolved_by；
-/// 人类可读模式在失败时额外打印最接近的候选，方便人或 Agent 改名重试。
-fn output_full(
-    options: &Options,
-    success: bool,
-    code: &str,
-    message: &str,
-    candidates: &[crate::wechat::MatchInfo],
-    resolved_by: Option<&str>,
-    shot: Option<&str>,
-) {
+/// 输出一次发送结果：JSON 模式附带 candidates / resolved_by / screenshot；
+/// 人类可读模式在失败时打印候选与截图路径，方便人或 Agent 重试。
+fn output_result(options: &Options, result: &crate::wechat::SendResult) {
     if options.json_output {
         println!(
             "{}",
-            dumps_result_object(
-                success,
-                code,
-                message,
-                &options.to,
-                &options.action,
-                candidates,
-                resolved_by,
-                shot
-            )
+            dumps_result_object(result, &options.to, &options.action)
         );
-    } else if success {
-        println!("{}", message);
-    } else {
-        println!("发送失败: {}", message);
-        println!("错误代码: {}", code);
-        for candidate in candidates.iter().take(3) {
-            println!(
-                "最接近的候选: 「{}」（{}，相似度 {:.0}%）",
-                candidate.text,
-                candidate.section,
-                candidate.score * 100.0
-            );
-        }
-        if let Some(shot) = shot {
-            println!("窗口截图: {}", shot);
-            println!("可以直接看这张图，确认目标那一行的坐标后用 --point x,y 重试。");
-        }
+        return;
     }
-}
-
-fn output_result(options: &Options, result: &crate::wechat::SendResult) {
-    output_full(
-        options,
-        result.success,
-        &result.code,
-        &result.message,
-        &result.candidates,
-        result.resolved_by.as_deref(),
-        result.shot.as_deref(),
-    );
+    if result.success {
+        println!("{}", result.message);
+        return;
+    }
+    println!("发送失败: {}", result.message);
+    println!("错误代码: {}", result.code);
+    for candidate in result.candidates.iter().take(3) {
+        println!(
+            "最接近的候选: 「{}」（{}，相似度 {:.0}%）",
+            candidate.text,
+            candidate.section,
+            candidate.score * 100.0
+        );
+    }
+    if let Some(shot) = result.shot.as_deref() {
+        println!("窗口截图: {}", shot);
+        println!("可以直接看这张图，确认目标那一行的坐标后用 --point x,y 重试。");
+    }
 }
 
 /// 按 Python dict 的插入顺序 success / code / message / to / action 输出，
 /// 中文直出 UTF-8（等价 json.dumps(..., ensure_ascii=False)）。
-/// 视觉模式额外输出 candidates / resolved_by（有值时），方便 Agent 判断如何重试。
-fn dumps_result_object(
-    success: bool,
-    code: &str,
-    message: &str,
-    to: &str,
-    action: &str,
-    candidates: &[crate::wechat::MatchInfo],
-    resolved_by: Option<&str>,
-    shot: Option<&str>,
-) -> String {
+/// 视觉模式额外输出 candidates / resolved_by / screenshot（有值时）。
+fn dumps_result_object(result: &crate::wechat::SendResult, to: &str, action: &str) -> String {
     let mut out = String::new();
     out.push('{');
     out.push_str("\"success\": ");
-    out.push_str(if success { "true" } else { "false" });
+    out.push_str(if result.success { "true" } else { "false" });
     out.push_str(", \"code\": ");
-    crate::json::write_json_string_mode(code, &mut out, false);
+    crate::json::write_json_string_mode(&result.code, &mut out, false);
     out.push_str(", \"message\": ");
-    crate::json::write_json_string_mode(message, &mut out, false);
+    crate::json::write_json_string_mode(&result.message, &mut out, false);
     out.push_str(", \"to\": ");
     crate::json::write_json_string_mode(to, &mut out, false);
     out.push_str(", \"action\": ");
     crate::json::write_json_string_mode(action, &mut out, false);
-    if !candidates.is_empty() {
+    if !result.candidates.is_empty() {
         out.push_str(", \"candidates\": [");
-        for (index, candidate) in candidates.iter().enumerate() {
+        for (index, candidate) in result.candidates.iter().enumerate() {
             if index > 0 {
                 out.push_str(", ");
             }
@@ -303,11 +272,11 @@ fn dumps_result_object(
         }
         out.push(']');
     }
-    if let Some(mode) = resolved_by {
+    if let Some(mode) = result.resolved_by.as_deref() {
         out.push_str(", \"resolved_by\": ");
         crate::json::write_json_string_mode(mode, &mut out, false);
     }
-    if let Some(shot) = shot {
+    if let Some(shot) = result.shot.as_deref() {
         out.push_str(", \"screenshot\": ");
         crate::json::write_json_string_mode(shot, &mut out, false);
     }
@@ -700,23 +669,16 @@ mod tests {
 
     #[test]
     fn serializes_result_object_in_python_key_order() {
+        let ok = crate::wechat::SendResult::ok("发送成功");
         assert_eq!(
-            dumps_result_object(true, "OK", "发送成功", "小明", "sendtext", &[], None, None),
+            dumps_result_object(&ok, "小明", "sendtext"),
             r#"{"success": true, "code": "OK", "message": "发送成功", "to": "小明", "action": "sendtext"}"#
         );
         // 引号与换行仍按 JSON 规则转义，中文保持原样。
+        let fail = crate::wechat::SendResult::fail("API_ERROR", "带\"引号\"");
         assert_eq!(
-            dumps_result_object(
-                false,
-                "API_ERROR",
-                "带\"引号\"",
-                "群\n聊",
-                "sendfile",
-                &[],
-                None,
-                None
-            ),
-            "{\"success\": false, \"code\": \"API_ERROR\", \"message\": \"带\\\"引号\\\"\", \"to\": \"群\\n聊\", \"action\": \"sendfile\"}"
+            dumps_result_object(&fail, "群\n聊", "sendfile"),
+            r#"{"success": false, "code": "API_ERROR", "message": "带\"引号\"", "to": "群\n聊", "action": "sendfile"}"#
         );
     }
 
@@ -734,23 +696,18 @@ mod tests {
                 score: 0.5,
             },
         ];
-        let text = dumps_result_object(
-            false,
-            "AMBIGUOUS_CONTACT",
-            "候选有歧义",
-            "双源-ERP",
-            "sendtext",
-            &candidates,
-            Some("llm"),
-            None,
-        );
-        assert!(text.starts_with("{\"success\": false, \"code\": \"AMBIGUOUS_CONTACT\""));
-        assert!(text.contains("\"candidates\": ["));
+        let result = crate::wechat::SendResult::fail("AMBIGUOUS_CONTACT", "候选有歧义")
+            .with_candidates(candidates)
+            .with_resolved_by("llm");
+        let text = dumps_result_object(&result, "双源-ERP", "sendtext");
+        assert!(text.starts_with(r#"{"success": false, "code": "AMBIGUOUS_CONTACT""#));
+        assert!(text.contains(r#""candidates": ["#));
         // 分数保留三位小数，避免浮点噪声污染 JSON。
-        assert!(text.contains("\"score\": 0.935"), "{}", text);
-        assert!(text.contains("\"resolved_by\": \"llm\""), "{}", text);
+        assert!(text.contains(r#""score": 0.935"#), "{}", text);
+        assert!(text.contains(r#""resolved_by": "llm""#), "{}", text);
         // 没候选、没决策来源时不应出现这两个键（保持与原版输出兼容）。
-        let plain = dumps_result_object(true, "OK", "ok", "a", "sendtext", &[], None, None);
+        let plain = crate::wechat::SendResult::ok("ok");
+        let plain = dumps_result_object(&plain, "a", "sendtext");
         assert!(!plain.contains("candidates"));
         assert!(!plain.contains("resolved_by"));
     }

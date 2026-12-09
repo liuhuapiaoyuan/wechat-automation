@@ -71,12 +71,17 @@ impl Visual {
 }
 
 /// 搜索 + 发送图片 URL / 本地图片路径。
-pub fn search_and_send_picture(visual: &Visual, contact: &str, content: &str) -> SendResult {
+pub fn search_and_send_picture(
+    visual: &Visual,
+    contact: &str,
+    content: &str,
+    point: Option<(i32, i32)>,
+) -> SendResult {
     let value = content.trim();
     if !(value.starts_with("http://") || value.starts_with("https://")) {
-        return search_and_send_file(visual, contact, value);
+        return search_and_send_file(visual, contact, value, point);
     }
-    let search = visual.search_contact(contact);
+    let search = visual.search_contact_at(contact, point);
     if !search.success {
         return search;
     }
@@ -88,13 +93,18 @@ pub fn search_and_send_picture(visual: &Visual, contact: &str, content: &str) ->
 }
 
 /// 搜索 + 发送本地文件。
-pub fn search_and_send_file(visual: &Visual, contact: &str, content: &str) -> SendResult {
+pub fn search_and_send_file(
+    visual: &Visual,
+    contact: &str,
+    content: &str,
+    point: Option<(i32, i32)>,
+) -> SendResult {
     let path = match resolve_local_file(content) {
         Ok(path) => path,
         Err(failure) => return failure,
     };
     let resolved_text = path.display().to_string();
-    let search = visual.search_contact(contact);
+    let search = visual.search_contact_at(contact, point);
     if !search.success {
         return search;
     }

@@ -32,6 +32,8 @@ const IMAGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleW
 
 // 结果类型是跨后端的共享契约，定义在 `send::result`；这里保留再导出，
 // 让历史调用点（`wechat::SendResult` / `wechat::MatchInfo`）继续可用。
+// 非测试构建里 `MatchInfo` 只被测试用到，显式放行避免无意义的未用告警。
+#[allow(unused_imports)]
 pub use crate::send::result::{MatchInfo, SendResult};
 
 pub struct Controller {

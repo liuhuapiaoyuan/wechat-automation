@@ -690,9 +690,6 @@ pub struct Visual {
     pub lock_mouse: bool,
     /// 可选的大模型决策配置（config.json 的 llm 段），只有候选有歧义时才会用到。
     pub llm: Option<LlmConfig>,
-    /// 调用方（宿主的多模态模型看图后）给出的窗口内坐标：给了就跳过 OCR 选行，
-    /// 直接点这个位置再核验标题 —— 让定位由外部视觉模型负责，工具不猜。
-    pub point: Option<(i32, i32)>,
 }
 
 impl Visual {
@@ -743,7 +740,6 @@ impl Visual {
             scale,
             lock_mouse,
             llm: None,
-            point: None,
         })
     }
 
@@ -777,12 +773,6 @@ impl Visual {
 
     pub fn with_lock_mouse(mut self, value: bool) -> Visual {
         self.lock_mouse = value;
-        self
-    }
-
-    /// 指定目标会话的窗口内坐标（宿主多模态模型看图后给出的点）。
-    pub fn with_point(mut self, point: Option<(i32, i32)>) -> Visual {
-        self.point = point;
         self
     }
 
@@ -928,8 +918,11 @@ impl StepError {
     }
 
     /// 失败时补一张窗口截图（已有就保留），让调用方可以看原图决定下一步。
+    ///
+    /// 只对「窗口状态类」错误截图：参数、文件、剪贴板类错误与画面无关，
+    /// 拍了既没用也白花时间。
     fn with_shot(mut self, visual: &Visual) -> StepError {
-        if self.shot.is_none() {
+        if self.shot.is_none() && should_attach_shot(self.code) {
             self.shot = crate::shot::capture_window(visual, None)
                 .ok()
                 .map(|shot| shot.path);
@@ -944,6 +937,23 @@ impl StepError {
         result.shot = self.shot;
         result
     }
+}
+
+/// 该错误值得附带窗口截图吗？（给宿主的多模态模型看）
+///
+/// 只排除「和画面无关」的错误；其余一律附截图，宁可多拍一张也不让调用方
+/// 在失败时看不到窗口现状。
+pub(crate) fn should_attach_shot(code: &str) -> bool {
+    !matches!(
+        code,
+        "INVALID_CONTACT"
+            | "EMPTY_CONTENT"
+            | "FILE_NOT_FOUND"
+            | "INVALID_ARGUMENT"
+            | "SEND_LOCK_ERROR"
+            | "VISUAL_UNAVAILABLE"
+            | "WINDOW_NOT_FOUND"
+    )
 }
 
 /// 发送期间的鼠标保护：保存光标位置，可选把光标钉在原地，Drop 时还原。

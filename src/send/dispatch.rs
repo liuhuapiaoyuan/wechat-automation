@@ -198,23 +198,27 @@ pub fn run_visual(
     let visual = match lock_mouse {
         Some(value) => base.with_lock_mouse(value),
         None => base,
-    }
-    .with_point(point);
+    };
     let result = if dry_run {
-        visual.resolve_contact(to)
+        visual.resolve_contact_at(to, point)
     } else {
         match kind {
-            Kind::Text => visual::search_and_send_text(&visual, to, content),
-            Kind::Image => visual::search_and_send_picture(&visual, to, content),
-            Kind::File => visual::search_and_send_file(&visual, to, content),
+            Kind::Text => visual::search_and_send_text(&visual, to, content, point),
+            Kind::Image => visual::search_and_send_picture(&visual, to, content, point),
+            Kind::File => visual::search_and_send_file(&visual, to, content, point),
         }
     };
     attach_failure_shot(&visual, result)
 }
 
 /// 失败时补一张窗口截图：让调用方的多模态模型自己看（工具不做识别）。
+///
+/// 与 `StepError::with_shot` 用同一条规则：只对窗口状态类错误拍图。
 fn attach_failure_shot(visual: &Visual, mut result: SendResult) -> SendResult {
-    if !result.success && result.shot.is_none() {
+    if !result.success
+        && result.shot.is_none()
+        && crate::visual::should_attach_shot(&result.code)
+    {
         result.shot = crate::shot::capture_window(visual, None)
             .ok()
             .map(|shot| shot.path);

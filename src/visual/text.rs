@@ -6,8 +6,16 @@ use crate::input;
 
 impl Visual {
     pub fn search_contact(&self, name: &str) -> SendResult {
+        self.search_contact_at(name, None)
+    }
+
+    /// 搜索并激活会话。
+    ///
+    /// `point` 是宿主多模态模型看图后给出的窗口内坐标：给了就跳过 OCR 选行，
+    /// 直接点这个位置再核验标题，让定位由外部视觉模型负责。
+    pub fn search_contact_at(&self, name: &str, point: Option<(i32, i32)>) -> SendResult {
         let _guard = InputGuard::new(self.lock_mouse);
-        match self.search_contact_step(name) {
+        match self.search_contact_step(name, point) {
             Ok((chosen, resolved_by)) => SendResult::ok(format!("已定位并激活会话「{}」", chosen))
                 .with_resolved_by(resolved_by),
             Err(error) => error.with_shot(self).fail(),
@@ -15,8 +23,13 @@ impl Visual {
     }
 
     pub fn resolve_contact(&self, name: &str) -> SendResult {
+        self.resolve_contact_at(name, None)
+    }
+
+    /// 只定位并核验，不发送内容（`--dry-run`）。
+    pub fn resolve_contact_at(&self, name: &str, point: Option<(i32, i32)>) -> SendResult {
         let _guard = InputGuard::new(self.lock_mouse);
-        match self.search_contact_step(name) {
+        match self.search_contact_step(name, point) {
             Ok((chosen, resolved_by)) => SendResult::ok(format!(
                 "已定位并核验会话「{}」（--dry-run：未发送内容）",
                 chosen
@@ -119,9 +132,13 @@ impl Visual {
         Ok(())
     }
 
-    fn search_contact_step(&self, name: &str) -> Result<(String, String), StepError> {
+    fn search_contact_step(
+        &self,
+        name: &str,
+        point: Option<(i32, i32)>,
+    ) -> Result<(String, String), StepError> {
         self.prepare_search_step(name)?;
-        if let Some((px, py)) = self.point {
+        if let Some((px, py)) = point {
             return self.click_point_and_verify(name, px, py);
         }
         let target = ocr::normalize(name);
@@ -142,12 +159,10 @@ impl Visual {
         let infos: Vec<MatchInfo> = candidates.iter().map(Candidate::info).collect();
         let choice = match choose_candidate(&candidates, name, &self.llm) {
             Ok(choice) => choice,
-            Err(mut error) => {
+            Err(error) => {
                 // 截图必须在按 Esc 之前拍：此时搜索结果还停在屏幕上，
                 // 调用方的多模态模型才能看到「到底搜出了什么」。
-                error.shot = crate::shot::capture_window(self, None)
-                    .ok()
-                    .map(|shot| shot.path);
+                let mut error = error.with_shot(self);
                 let _ = input::send_keys_default("{Esc}");
                 util::sleep(0.2);
                 error.candidates = infos;
@@ -223,7 +238,7 @@ impl Visual {
         let _guard = InputGuard::new(self.lock_mouse);
         match self.verify_title_step(name) {
             Ok(()) => SendResult::ok(format!("会话标题核验通过: 「{}」", name)),
-            Err(error) => error.fail(),
+            Err(error) => error.with_shot(self).fail(),
         }
     }
 
@@ -342,8 +357,13 @@ impl Visual {
 }
 
 /// 搜索 + 发送文本（对外包装，成功文案与原版 wechat.rs 保持一致）。
-pub fn search_and_send_text(visual: &Visual, contact: &str, message: &str) -> SendResult {
-    let search = visual.search_contact(contact);
+pub fn search_and_send_text(
+    visual: &Visual,
+    contact: &str,
+    message: &str,
+    point: Option<(i32, i32)>,
+) -> SendResult {
+    let search = visual.search_contact_at(contact, point);
     if !search.success {
         return search;
     }

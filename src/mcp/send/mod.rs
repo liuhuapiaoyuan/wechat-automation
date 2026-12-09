@@ -208,22 +208,8 @@ fn result_to_json(
 
 /// 解析 `point` 参数：支持 `{"x": 12, "y": 34}` 与 `"12,34"` 两种写法。
 fn point_from_args(args: &Json) -> Result<Option<(i32, i32)>, String> {
-    let value = match args.get("point") {
-        Some(value) => value,
-        None => return Ok(None),
-    };
-    match value {
-        Json::Obj(_) => {
-            let x = value.get("x").and_then(|item| item.as_i64());
-            let y = value.get("y").and_then(|item| item.as_i64());
-            match (x, y) {
-                (Some(x), Some(y)) => Ok(Some((x as i32, y as i32))),
-                _ => Err("point 对象需要整数字段 x 与 y（窗口内像素，左上角为 0,0）".to_string()),
-            }
-        }
-        Json::Str(text) => crate::shot::parse_point(text).map(Some).map_err(|error| {
-            format!("point 格式不对: 「{}」，{}", text, error)
-        }),
-        _ => Err("point 应为 {\"x\":..,\"y\":..} 或 \"x,y\"".to_string()),
+    match args.get("point") {
+        Some(value) => crate::shot::point_from_json(value).map(Some),
+        None => Ok(None),
     }
 }

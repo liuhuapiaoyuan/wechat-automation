@@ -50,4 +50,5 @@ pub mod code {
     pub const BUSY: &str = "BUSY";
     pub const SEND_FAILED: &str = "SEND_FAILED";
     pub const SEND_PANIC: &str = "SEND_PANIC";
+    pub use crate::shot::SCREENSHOT_FAILED;
 }
