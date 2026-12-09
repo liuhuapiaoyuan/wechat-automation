@@ -118,13 +118,14 @@ npx skills add .\skills\wechat-automation -y
 
 ### Agent 快速用法（MCP 工具 / 一行式脚本）
 
-宿主支持 MCP 时，把 `wechat-automation.exe mcp` 注册为 stdio 服务器即可直接调用 9 个 `wechat_*` 工具（读未读、读记录、搜索联系人、发文本/图片/文件）。没有 MCP 时用仓库自带的脚本，输出 JSON、退出码 0/1：
+宿主支持 MCP 时，把 `wechat-automation.exe mcp` 注册为 stdio 服务器即可直接调用 10 个 `wechat_*` 工具（读未读、读记录、搜索联系人、发文本/图片/文件、窗口截图）。没有 MCP 时用仓库自带的脚本，输出 JSON、退出码 0/1：
 
 ```powershell
 .\skills\wechat-automation\scripts\wechat.ps1 status                    # 看窗口 / UIA / 视觉 / 本地库状态
 .\skills\wechat-automation\scripts\wechat.ps1 unread -Limit 10          # 谁找我（不标记已读）
 .\skills\wechat-automation\scripts\wechat.ps1 read "张三" -Limit 30     # 最近 30 条
 .\skills\wechat-automation\scripts\wechat.ps1 send "张三" "收到" -DryRun # 只核验对象，不发送
+.\skills\wechat-automation\scripts\wechat.ps1 screenshot "张三"          # 截图交给宿主看图定位（不给 MCP 时）
 ```
 
 脚本自动在「仓库 `target\release` → `%LOCALAPPDATA%\wechat-automation` → `PATH`」里挑选带 `mcp` 子命令的 exe，旧版可执行文件会被跳过。
@@ -272,6 +273,17 @@ wechat-automation.exe ocr --engine wechat --lines   :: 强制用微信内置 OCR
 
 `--engine` 可选 `auto`（默认，优先微信 4.x 内置 OCR，失败回退系统 OCR）、`wechat`、`system`。`--scale` 不指定时按引擎取默认值：微信 OCR 为 1（原图，自带模型对小字更准），系统 OCR 为 4（双三次放大，实测 6 倍反而变差）；也可以显式指定 1-6。输出里的坐标是**屏幕绝对像素**，可以直接拿去点。
 
+### screenshot：把窗口截图交给宿主的多模态模型（新增子命令）
+
+```bat
+wechat-automation.exe screenshot                      :: 截整个微信窗口，保存 PNG 并返回路径
+wechat-automation.exe screenshot --search "王书达"     :: 先按名字搜索，让结果列表停在屏幕上再截
+wechat-automation.exe screenshot --region 0,0,300,800 :: 只截窗口内一块（窗口内像素）
+wechat-automation.exe screenshot --json               :: JSON 输出（path / width / height / window / region）
+```
+
+工具**只截图、不识别，也不调用任何大模型**：识图交给宿主（Claude / Codex / DSH 这类多模态 Agent）。宿主看完图，把目标会话在**窗口内**的坐标（窗口左上角为 `0,0`，即 `屏幕坐标 - window.left/top`）作为 `point:{x,y}` 传给 `send --visual` / `wechat_send_text`；发送时会重新搜索一遍再点该坐标，并照旧核验会话标题，所以不会因为窗口挪动而点错。截图落在 `%LOCALAPPDATA%\wechat-automation\shots\`（保留最近 20 张），图片不出本机。
+
 ### bundle：生成微信 OCR 离线包（新增子命令）
 
 ```bat
@@ -305,14 +317,15 @@ wechat-automation.exe bundle --json            :: JSON 输出
 
 可选环境变量：`WECHAT_DB_KEYS` 指定密钥文件（默认 `%LOCALAPPDATA%\wechat-automation\db_keys.json`），`WECHAT_CONFIG` 指定 `config.json`。
 
-### 工具列表（9 个，实测通过）
+### 工具列表（10 个，实测通过）
 
 | 工具 | 作用 |
 | --- | --- |
 | `wechat_status` | 只读诊断：窗口、发送锁、视觉兜底、`uia_usable`、本地库账户/库数量/密钥数 |
-| `wechat_send_text` | 发文本；`mode: auto/uia/visual`、`dry_run` |
-| `wechat_send_image` | 发图片（URL 或本地路径） |
-| `wechat_send_file` | 发任意本地文件 |
+| `wechat_send_text` | 发文本；`mode: auto/uia/visual`、`dry_run`、`point`（视觉模式下手动指定窗口内坐标） |
+| `wechat_send_image` | 发图片（URL 或本地路径）；同样支持 `point` |
+| `wechat_send_file` | 发任意本地文件；同样支持 `point` |
+| `wechat_screenshot` | 截微信窗口交给宿主的多模态模型看图（`search` 可先搜索、`region` 可只截一块），**工具本身不做识别** |
 | `wechat_list_sessions` | 会话列表，可按未读/群聊/关键字过滤 |
 | `wechat_get_unread` | **有哪些未读**：按最近活跃排序返回有未读的会话 + 最近未读正文 |
 | `wechat_get_messages` | 指定会话的历史消息（`limit`/`offset`） |
@@ -523,6 +536,7 @@ wechat-automation/
    ├─ wxocr.rs             # 微信 4.x 内置 OCR（mmmojo IPC + 插件发现 + 子进程管理）
    ├─ bundle.rs            # 微信 OCR 离线包生成（bundle 子命令）
    ├─ visual.rs            # 视觉兜底：截图 + OCR 驱动的搜索 / 核验 / 发送
+   ├─ shot.rs              # screenshot 子命令：把窗口截图交给宿主的多模态模型（只截图不识别）
    ├─ http_server.rs       # Winsock HTTP 服务端
    ├─ http_client.rs       # WinHTTP 客户端
    ├─ json.rs              # JSON 解析与序列化

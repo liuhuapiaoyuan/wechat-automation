@@ -27,6 +27,7 @@ struct Options {
     no_api: bool,
     lock_mouse: bool,
     no_lock_mouse: bool,
+    point: Option<(i32, i32)>,
 }
 
 fn usage() -> &'static str {
@@ -43,6 +44,8 @@ fn usage() -> &'static str {
   --no-api             强制使用 CLI 模式（跳过 API 自动检测）\n\
   --lock-mouse         发送时临时锁定鼠标，防止误触\n\
   --no-lock-mouse      发送时不锁定鼠标（默认使用 config.json 配置）\n\
+  --point <x,y>        窗口内坐标（左上角 0,0，需配合 --visual）：直接点这个位置，\n\
+                       不靠 OCR 选行，供宿主看过 screenshot 后回填\n\
   -h, --help           显示帮助"
 }
 
@@ -69,6 +72,7 @@ fn is_known_flag(name: &str) -> bool {
             | "--no-api"
             | "--lock-mouse"
             | "--no-lock-mouse"
+            | "--point"
     )
 }
 
@@ -105,6 +109,7 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
     let mut no_api = false;
     let mut lock_mouse = false;
     let mut no_lock_mouse = false;
+    let mut point: Option<(i32, i32)> = None;
 
     let mut index = 0usize;
     while index < args.len() {
@@ -156,6 +161,15 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
             "--no-lock-mouse" => {
                 no_lock_mouse = bool_flag_value("--no-lock-mouse", inline.as_deref())?
             }
+            "--point" => {
+                let value = match inline {
+                    Some(value) => value,
+                    None => take_value(args, &mut index, "--point")?,
+                };
+                point = Some(crate::shot::parse_point(&value).map_err(|error| {
+                    format!("参数 --point 取值无效: {}（{}）", value, error)
+                })?)
+            }
             other => return Err(format!("无法识别的参数: {}", other)),
         }
         index += 1;
@@ -183,11 +197,12 @@ fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
         no_api,
         lock_mouse,
         no_lock_mouse,
+        point,
     }))
 }
 
 fn output(options: &Options, success: bool, code: &str, message: &str) {
-    output_full(options, success, code, message, &[], None);
+    output_full(options, success, code, message, &[], None, None);
 }
 
 /// 带候选信息的输出：JSON 模式附加 candidates / resolved_by；
@@ -199,6 +214,7 @@ fn output_full(
     message: &str,
     candidates: &[crate::wechat::MatchInfo],
     resolved_by: Option<&str>,
+    shot: Option<&str>,
 ) {
     if options.json_output {
         println!(
@@ -210,7 +226,8 @@ fn output_full(
                 &options.to,
                 &options.action,
                 candidates,
-                resolved_by
+                resolved_by,
+                shot
             )
         );
     } else if success {
@@ -226,6 +243,10 @@ fn output_full(
                 candidate.score * 100.0
             );
         }
+        if let Some(shot) = shot {
+            println!("窗口截图: {}", shot);
+            println!("可以直接看这张图，确认目标那一行的坐标后用 --point x,y 重试。");
+        }
     }
 }
 
@@ -237,6 +258,7 @@ fn output_result(options: &Options, result: &crate::wechat::SendResult) {
         &result.message,
         &result.candidates,
         result.resolved_by.as_deref(),
+        result.shot.as_deref(),
     );
 }
 
@@ -251,6 +273,7 @@ fn dumps_result_object(
     action: &str,
     candidates: &[crate::wechat::MatchInfo],
     resolved_by: Option<&str>,
+    shot: Option<&str>,
 ) -> String {
     let mut out = String::new();
     out.push('{');
@@ -283,6 +306,10 @@ fn dumps_result_object(
     if let Some(mode) = resolved_by {
         out.push_str(", \"resolved_by\": ");
         crate::json::write_json_string_mode(mode, &mut out, false);
+    }
+    if let Some(shot) = shot {
+        out.push_str(", \"screenshot\": ");
+        crate::json::write_json_string_mode(shot, &mut out, false);
     }
     out.push('}');
     out
@@ -351,6 +378,7 @@ fn run_visual(options: &Options) -> i32 {
             &options.content,
             options.dry_run,
             lock_mouse,
+            options.point,
         )
     }));
 
@@ -394,6 +422,16 @@ pub fn run(args: &[String]) -> i32 {
             false,
             "INVALID_ARGUMENT",
             "--dry-run 只支持配合 --visual 使用（只搜索并核验会话，不发送内容）",
+        );
+        return 1;
+    }
+
+    if options.point.is_some() && !options.visual {
+        output(
+            &options,
+            false,
+            "INVALID_ARGUMENT",
+            "--point 只支持配合 --visual 使用（窗口内坐标由视觉模式点击）",
         );
         return 1;
     }
@@ -663,7 +701,7 @@ mod tests {
     #[test]
     fn serializes_result_object_in_python_key_order() {
         assert_eq!(
-            dumps_result_object(true, "OK", "发送成功", "小明", "sendtext", &[], None),
+            dumps_result_object(true, "OK", "发送成功", "小明", "sendtext", &[], None, None),
             r#"{"success": true, "code": "OK", "message": "发送成功", "to": "小明", "action": "sendtext"}"#
         );
         // 引号与换行仍按 JSON 规则转义，中文保持原样。
@@ -675,6 +713,7 @@ mod tests {
                 "群\n聊",
                 "sendfile",
                 &[],
+                None,
                 None
             ),
             "{\"success\": false, \"code\": \"API_ERROR\", \"message\": \"带\\\"引号\\\"\", \"to\": \"群\\n聊\", \"action\": \"sendfile\"}"
@@ -703,6 +742,7 @@ mod tests {
             "sendtext",
             &candidates,
             Some("llm"),
+            None,
         );
         assert!(text.starts_with("{\"success\": false, \"code\": \"AMBIGUOUS_CONTACT\""));
         assert!(text.contains("\"candidates\": ["));
@@ -710,7 +750,7 @@ mod tests {
         assert!(text.contains("\"score\": 0.935"), "{}", text);
         assert!(text.contains("\"resolved_by\": \"llm\""), "{}", text);
         // 没候选、没决策来源时不应出现这两个键（保持与原版输出兼容）。
-        let plain = dumps_result_object(true, "OK", "ok", "a", "sendtext", &[], None);
+        let plain = dumps_result_object(true, "OK", "ok", "a", "sendtext", &[], None, None);
         assert!(!plain.contains("candidates"));
         assert!(!plain.contains("resolved_by"));
     }

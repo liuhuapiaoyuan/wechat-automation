@@ -73,6 +73,10 @@ pub fn tool_send(kind: Kind, args: &Json) -> ToolOutcome {
         .get("dry_run")
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
+    let point = match point_from_args(args) {
+        Ok(point) => point,
+        Err(err) => return ToolOutcome::fail(code::INVALID_ARGUMENT, &err),
+    };
     let confirmed = args
         .get("confirm")
         .map(|value| match value {
@@ -129,7 +133,7 @@ pub fn tool_send(kind: Kind, args: &Json) -> ToolOutcome {
 
     let started = Instant::now();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dispatch(kind, &to, &content, mode, dry_run)
+        dispatch(kind, &to, &content, mode, dry_run, point)
     }));
     drop(lock);
 
@@ -172,6 +176,11 @@ fn result_to_json(
     if let Some(resolved_by) = result.resolved_by.as_ref() {
         items.push(("resolved_by", Json::str_of(resolved_by.clone())));
     }
+    // 失败时视觉链路会附一张窗口截图：由宿主的多模态模型看图定位，
+    // 工具本身不内置任何识别/大模型。
+    if let Some(shot) = result.shot.as_ref() {
+        items.push(("screenshot", Json::str_of(shot.clone())));
+    }
     if !result.candidates.is_empty() {
         let candidates: Vec<Json> = result
             .candidates
@@ -186,15 +195,35 @@ fn result_to_json(
             .collect();
         items.push(("candidates", Json::Arr(candidates)));
     }
-    if kind == Kind::Text && !result.success {
-        items.push((
-            "hint",
-            Json::str_of(format!(
-                "发送失败可按 code 判断：CONTACT_NOT_FOUND=名字没匹配到，AMBIGUOUS_CONTACT=重名需要更精确的名字（见 candidates），{}={}。",
-                kind.error_code(),
-                "输入或粘贴环节出错"
-            )),
-        ));
+    if !result.success {
+        let hint = if result.shot.is_some() {
+            "失败时附了窗口截图（screenshot）：请直接看图确定目标会话那一行的位置，再带 point:{x,y} 重试；point 是窗口内像素、左上角为 (0,0)，工具会重新搜索后再点该坐标并核验标题。"
+        } else {
+            "发送失败可按 code 判断：CONTACT_NOT_FOUND=名字没匹配到，AMBIGUOUS_CONTACT=重名需要更精确的名字（见 candidates），OCR_UNAVAILABLE=OCR 不可用（可用 wechat_screenshot 让宿主识图后带 point 重试）。"
+        };
+        items.push(("hint", Json::str_of(hint)));
     }
     Json::obj(items)
+}
+
+/// 解析 `point` 参数：支持 `{"x": 12, "y": 34}` 与 `"12,34"` 两种写法。
+fn point_from_args(args: &Json) -> Result<Option<(i32, i32)>, String> {
+    let value = match args.get("point") {
+        Some(value) => value,
+        None => return Ok(None),
+    };
+    match value {
+        Json::Obj(_) => {
+            let x = value.get("x").and_then(|item| item.as_i64());
+            let y = value.get("y").and_then(|item| item.as_i64());
+            match (x, y) {
+                (Some(x), Some(y)) => Ok(Some((x as i32, y as i32))),
+                _ => Err("point 对象需要整数字段 x 与 y（窗口内像素，左上角为 0,0）".to_string()),
+            }
+        }
+        Json::Str(text) => crate::shot::parse_point(text).map(Some).map_err(|error| {
+            format!("point 格式不对: 「{}」，{}", text, error)
+        }),
+        _ => Err("point 应为 {\"x\":..,\"y\":..} 或 \"x,y\"".to_string()),
+    }
 }

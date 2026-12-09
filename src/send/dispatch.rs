@@ -119,12 +119,15 @@ pub fn probe_uia() -> (bool, usize) {
 }
 
 /// 按 `mode` 选择后端执行一次发送，返回 `(结果, 实际后端名)`。
+///
+/// `point` 是调用方（宿主多模态模型看过截图后）给的窗口内坐标，只有视觉后端用得到。
 pub fn dispatch(
     kind: Kind,
     to: &str,
     content: &str,
     mode: Mode,
     dry_run: bool,
+    point: Option<(i32, i32)>,
 ) -> (SendResult, &'static str) {
     if mode == Mode::Auto {
         // 微信 4.x 的 UIA 树只有壳节点：直接判定不可用，跳过 UIA 尝试
@@ -136,7 +139,7 @@ pub fn dispatch(
                 "UIA 树仅 {} 个节点（微信 4.x Qt 自绘），直接使用视觉模式",
                 elements
             );
-            return (run_visual(kind, to, content, dry_run, None), "visual");
+            return (run_visual(kind, to, content, dry_run, None, point), "visual");
         }
     }
     if mode != Mode::Visual {
@@ -157,7 +160,7 @@ pub fn dispatch(
             result.message
         );
     }
-    (run_visual(kind, to, content, dry_run, None), "visual")
+    (run_visual(kind, to, content, dry_run, None, point), "visual")
 }
 
 /// UI Automation 后端。
@@ -179,12 +182,14 @@ pub fn run_uia(kind: Kind, to: &str, content: &str, dry_run: bool) -> SendResult
 ///
 /// `lock_mouse` 为 `None` 时沿用 config.json 的 `lock_mouse_during_send`；
 /// CLI 的 `--lock-mouse/--no-lock-mouse` 通过 `Some(true/false)` 覆盖。
+/// `point` 为窗口内坐标：调用方看了截图后指定，视觉链路直接点它，不再自己挑行。
 pub fn run_visual(
     kind: Kind,
     to: &str,
     content: &str,
     dry_run: bool,
     lock_mouse: Option<bool>,
+    point: Option<(i32, i32)>,
 ) -> SendResult {
     let base = match Visual::from_config() {
         Ok(value) => value,
@@ -193,13 +198,26 @@ pub fn run_visual(
     let visual = match lock_mouse {
         Some(value) => base.with_lock_mouse(value),
         None => base,
+    }
+    .with_point(point);
+    let result = if dry_run {
+        visual.resolve_contact(to)
+    } else {
+        match kind {
+            Kind::Text => visual::search_and_send_text(&visual, to, content),
+            Kind::Image => visual::search_and_send_picture(&visual, to, content),
+            Kind::File => visual::search_and_send_file(&visual, to, content),
+        }
     };
-    if dry_run {
-        return visual.resolve_contact(to);
+    attach_failure_shot(&visual, result)
+}
+
+/// 失败时补一张窗口截图：让调用方的多模态模型自己看（工具不做识别）。
+fn attach_failure_shot(visual: &Visual, mut result: SendResult) -> SendResult {
+    if !result.success && result.shot.is_none() {
+        result.shot = crate::shot::capture_window(visual, None)
+            .ok()
+            .map(|shot| shot.path);
     }
-    match kind {
-        Kind::Text => visual::search_and_send_text(&visual, to, content),
-        Kind::Image => visual::search_and_send_picture(&visual, to, content),
-        Kind::File => visual::search_and_send_file(&visual, to, content),
-    }
+    result
 }

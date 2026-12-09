@@ -15,7 +15,7 @@
 | 读未读 | **不走 UIA/OCR，直接只读解密微信本地库**（SQLCipher 4 → 明文副本 → `winsqlite3.dll` 查询） |
 | 为什么不用 UI 读 | 4.2 UIA 树常为空；点开会话**会清掉未读**（有副作用）；OCR 慢且无法拿到发送者/时间/附件 |
 | 零依赖怎么办 | PBKDF2/AES/HMAC 用系统 **bcrypt.dll（CNG）**；SQL 用系统 **winsqlite3.dll（SQLite 3.43.2，已验证导出齐全）**；唯一缺口是 **zstd**（见 §7.6 决策点） |
-| 工具面 | 9 个已实现（5 读、3 发、1 密钥提取）；路线图再补搜索 / 附件 / 批量 |
+| 工具面 | 10 个已实现（5 读、3 发、1 截图、1 密钥提取）；路线图再补搜索 / 附件 / 批量 |
 | 关键风险 | 密钥扫描算法依赖微信版本；1.6 GB 库需要增量缓存；zstd 需要引入纯 Rust 解码器 |
 
 ---
@@ -189,7 +189,7 @@ stdio 细节（必须是这些，否则客户端不认）：
 
 | 工具 | readOnlyHint | destructiveHint | idempotentHint | openWorldHint |
 | --- | --- | --- | --- | --- |
-| `wechat_status` / `wechat_list_sessions` / `wechat_get_unread` / `wechat_get_messages` / `wechat_search_contacts` | true | false | true | false |
+| `wechat_status` / `wechat_list_sessions` / `wechat_get_unread` / `wechat_get_messages` / `wechat_search_contacts` / `wechat_screenshot` | true | false | true | false |
 | `wechat_send_text` / `wechat_send_image` / `wechat_send_file` | false | **true** | false | true |
 | `wechat_extract_keys` | false | false | true | false |
 
@@ -202,12 +202,12 @@ stdio 细节（必须是这些，否则客户端不认）：
 > 实测环境：微信 4.x 把界面画在 `MMUIRenderSubWindowHW`，UIA 只有 2-3 个壳节点（`wechat_status` 的 `uia_usable=false`），`mode:"auto"` 因此直接走视觉发送（约 8s）；微信 3.x 走 UIA（2-3s）。
 > 读工具首次调用若无密钥会在同进程自动提取一次（约 4s，26/26 库），不需要先手动跑 `keys`。
 >
-> 首版已实现 **9 个工具**（下表 1-9，均为实测通过的真实签名）；10-12 是路线图，未实现前调用会返回 `UNKNOWN_TOOL`。
+> 首版已实现 **10 个工具**（下表 1-10，均为实测通过的真实签名）；11-13 是路线图，未实现前调用会返回 `UNKNOWN_TOOL`。
 
 | # | 工具 | 入参（要点） | 返回（要点） |
 | --- | --- | --- | --- |
 | 1 | `wechat_status` | 无 | 微信窗口/发送锁/视觉兜底/`uia_usable`/`uia_elements` + `local_db{available,account_dir,keys_file,key_count,message_shards,decrypted_shards,self_username}` + 服务端信息 |
-| 2 | `wechat_send_text` | `to`、`content`、`mode?"auto"\|"uia"\|"visual"`、`dry_run?` | `{ok,code,message,to,action,mode,elapsed_ms,candidates?}` |
+| 2 | `wechat_send_text` | `to`、`content`、`mode?"auto"\|"uia"\|"visual"`、`dry_run?`、`point?{x,y}` | `{ok,code,message,to,action,mode,elapsed_ms,candidates?,screenshot?}` |
 | 3 | `wechat_send_image` | `to`、`image:"<url\|本地路径>"`、同上 | 同上 |
 | 4 | `wechat_send_file` | `to`、`path`、同上 | 同上 |
 | 5 | `wechat_list_sessions` | `limit?`(1-200，默认30)、`query?`、`unread_only?`、`groups_only?` | `{count,sessions:[{chat_id,name,is_group,unread,last_time,last_timestamp,last_type,last_sender,last_message}]}` |
@@ -215,9 +215,10 @@ stdio 细节（必须是这些，否则客户端不认）：
 | 7 | `wechat_get_messages` | `chat:string`、`limit?`(默认50，最多300)、`offset?` | `{chat_id,name,is_group,offset,returned,total_matched,has_more,messages:[…]}`，`messages` 按时间正序 |
 | 8 | `wechat_search_contacts` | `query?`、`limit?`(默认20，最多200) | `{count,contacts:[{chat_id,display_name,nick_name,remark,alias,is_group}]}` |
 | 9 | `wechat_extract_keys` | `out_path?` | `{ok,code,message,matched,total,pids,elapsed_ms,keys_file}`，**永不返回密钥内容** |
-| 10 | `wechat_search_messages`（路线图） | `query`、`chat?`、`limit?`、`after_ts?` | 跨会话搜正文 |
-| 11 | `wechat_get_attachment`（路线图） | `chat`、`message_id?`/`local_id?` | 图片/文件/语音落盘路径（`.dat` 解码 V1/V2） |
-| 12 | `wechat_send_batch`（路线图） | `messages:[{to,kind,content}]`、`interval_ms?` | 逐条结果（顺序执行） |
+| 10 | `wechat_screenshot` | `search?`（先搜索再截图）、`region?{x,y,width,height}`（窗口内像素） | `{ok,path,width,height,window:{left,top,width,height},region,elapsed_ms}`，**只截图不识别、不外发**；失败 `SCREENSHOT_FAILED` |
+| 11 | `wechat_search_messages`（路线图） | `query`、`chat?`、`limit?`、`after_ts?` | 跨会话搜正文 |
+| 12 | `wechat_get_attachment`（路线图） | `chat`、`message_id?`/`local_id?` | 图片/文件/语音落盘路径（`.dat` 解码 V1/V2） |
+| 13 | `wechat_send_batch`（路线图） | `messages:[{to,kind,content}]`、`interval_ms?` | 逐条结果（顺序执行） |
 
 ### 5.2 消息对象
 
@@ -439,7 +440,7 @@ MCP read 工具
 | --- | --- | --- |
 | `src/mcp/mod.rs` | 入口、生命周期、传输 | 58 |
 | `src/mcp/protocol.rs` | JSON-RPC 解析、握手、分发、错误 | 274 |
-| `src/mcp/tools.rs` | 9 个工具 schema + `ROUTES` 路由表 + 参数校验 | 494 |
+| `src/mcp/tools.rs` | 10 个工具 schema + `ROUTES` 路由表 + 参数校验 | 494 |
 | `src/mcp/outcome.rs` | 统一结果载荷与稳定错误码 | 53 |
 | `src/mcp/config.rs` | 读取 `mcp.*` 配置 | 47 |
 | `src/mcp/send/` | 发送工具实现、确认令牌、发送锁、后端选择（含既有 UI 自动化胶水） | 509 |

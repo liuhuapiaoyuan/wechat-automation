@@ -17,6 +17,7 @@ description: 通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
 | 发文本 | `wechat_send_text` / `send <名字> <内容>` | 有副作用；先 `-DryRun` 核验对象 |
 | 发图片 | `wechat_send_image` / `sendimage <名字> <URL或路径>` | 网络图需本机可访问的直链 |
 | 发文件 | `wechat_send_file` / `sendfile <名字> <绝对路径>` | 只接受绝对路径 |
+| 找不到会话 / 定位不准 | `wechat_screenshot` / `screenshot` | 截图交给宿主的多模态模型看，再带 `point:{x,y}` 重发；见 3.5 |
 | 健康检查 / 排障 | `wechat_status` / `scripts/wechat.ps1 status` | 看 UIA、视觉、本地库三块状态 |
 | 批量群发 | HTTP `POST /`（`to` 数组） | 由 `message_interval` 限速，比循环 CLI 稳 |
 
@@ -166,6 +167,29 @@ MCP：`wechat_send_image { to, image, mode?, dry_run? }`。网络图必须是直
 
 MCP：`wechat_send_file { to, path }`。只接受**绝对路径**；路径不存在返回 `FILE_NOT_FOUND`，目录返回 `INVALID_ARGUMENT`。
 
+### 3.5 多模态定位：工具只截图，宿主自己看图
+
+有些机器（微信 4.x + 自定义字体/缩放/换皮肤）微信内置 OCR 认不出会话名，或者同名太多。这时**不要让工具去猜**：工具只把微信窗口截下来，识图交给宿主的多模态模型，宿主再把坐标回传给工具。
+
+```powershell
+# 1) 截图（可带 --search 先搜好目标名，让结果列表停在屏幕上）
+wechat-automation.exe screenshot --search "王书达" --json
+# → {"ok":true,"path":"C:\\...\\shots\\wechat-20261209-235701-028.png","width":726,"height":1083,"window":{"left":400,"top":148,...}}
+
+# 2) 看图：window.left/top 是窗口左上角的屏幕位置；窗口内坐标 = 屏幕坐标 - (left, top)
+# 3) 把目标会话那一行的中心坐标回传（窗口内像素，左上角为 0,0）
+wechat-automation.exe send "王书达" "收到" --visual --point 140,154
+```
+
+MCP 对应：`wechat_screenshot {search?}` → 宿主看 `path` 指向的图 → `wechat_send_text {to, content, mode:"visual", point:{x:140, y:154}}`。
+
+要点：
+
+- 工具**不调用任何大模型、不外发图片**：PNG 只落在 `%LOCALAPPDATA%\wechat-automation\shots\`（保留最近 20 张），`point` 只在本机进程里用于点击。
+- 发送时会**重新搜索**一遍再点该坐标，并且照旧核验会话标题；所以只要窗口大小/布局不变，截图上量到的坐标就有效。
+- 视觉流程失败时结果里会自动附 `screenshot`（截图路径），直接看图判断该点哪里，再用 `point` 重试。
+- `point` 只配合 `--visual` / `mode:"visual"` 使用；坐标越界返回 `POINT_OUT_OF_WINDOW`。
+
 ### 3.4 发送前的自检清单
 
 1. 目标名和上下文对得上吗？不确定就 `-DryRun`，或先用 `contacts` 拿 wxid。
@@ -235,7 +259,7 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy    # 全局；装�
 ```
 
 - stdio 传输，日志只走 stderr，stdout 是纯 JSON-RPC；
-- 9 个工具：`wechat_status`、`wechat_get_unread`、`wechat_list_sessions`、`wechat_get_messages`、`wechat_search_contacts`、`wechat_send_text`、`wechat_send_image`、`wechat_send_file`、`wechat_extract_keys`；
+- 10 个工具：`wechat_status`、`wechat_get_unread`、`wechat_list_sessions`、`wechat_get_messages`、`wechat_search_contacts`、`wechat_send_text`、`wechat_send_image`、`wechat_send_file`、`wechat_screenshot`、`wechat_extract_keys`；
 - 首次读会等 10 秒左右（提取密钥 + 解密），属预期；可在 `config.json` 用 `mcp.db.auto_extract=false` 关掉自动提取（那就得自己先跑 `keys`）。
 
 ### 5.3 没有 MCP 时
@@ -343,7 +367,8 @@ wechat-automation.exe doctor windows    :: 列出所有微信窗口
 | `wechat_list_sessions` | `limit`(1–200, 默认 30)、`query`、`unread_only`、`groups_only` |
 | `wechat_get_messages` | `chat`、`limit`(1–300, 默认 50)、`offset`(默认 0) |
 | `wechat_search_contacts` | `query`、`limit`(1–200, 默认 20) |
-| `wechat_send_text` | `to`、`content`、`mode`(`auto/uia/visual`)、`dry_run` |
-| `wechat_send_image` | `to`、`image`(URL 或本地路径)、`mode`、`dry_run` |
-| `wechat_send_file` | `to`、`path`(绝对路径)、`mode`、`dry_run` |
+| `wechat_send_text` | `to`、`content`、`mode`(`auto/uia/visual`)、`dry_run`、`point`(`{x,y}` 窗口内像素) |
+| `wechat_send_image` | `to`、`image`(URL 或本地路径)、`mode`、`dry_run`、`point` |
+| `wechat_send_file` | `to`、`path`(绝对路径)、`mode`、`dry_run`、`point` |
+| `wechat_screenshot` | `search`(可选，先搜索再截图)、`region`(可选，`{x,y,width,height}` 窗口内像素) |
 | `wechat_extract_keys` | `out_path`(可选) |

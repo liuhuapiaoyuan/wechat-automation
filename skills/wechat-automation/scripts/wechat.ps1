@@ -15,12 +15,14 @@
                                             wechat_list_sessions
     read <chat>           [-Offset N]       wechat_get_messages
     contacts <query>                        wechat_search_contacts
-    send <to> <content>   [-DryRun] [-Mode auto|uia|visual]
+    send <to> <content>   [-DryRun] [-Mode auto|uia|visual] [-Point x,y]
                                             wechat_send_text
-    sendfile <to> <path>  [-DryRun] [-Mode ...]
+    sendfile <to> <path>  [-DryRun] [-Mode ...] [-Point x,y]
                                             wechat_send_file
-    sendimage <to> <url|path> [-DryRun] [-Mode ...]
+    sendimage <to> <url|path> [-DryRun] [-Mode ...] [-Point x,y]
                                             wechat_send_image
+    screenshot [search]   [-Json '{"region":{...}}']
+                                            wechat_screenshot（只截图，识图交给宿主）
     keys [-Out path]                        wechat_extract_keys
     raw <toolName> [-Json '{"k":v}']        any tool, raw arguments
 
@@ -37,6 +39,7 @@ param(
     [Parameter(Position = 2)][string]$Content,
     [switch]$DryRun,
     [string]$Mode,
+    [string]$Point,
     [string]$Out,
     [string]$Json,
     [int]$Limit = 0,
@@ -97,6 +100,14 @@ function Resolve-WechatExe {
     throw "no wechat-automation.exe with 'mcp' support found (tried skill bin\, repository target\release, %LOCALAPPDATA%\wechat-automation, PATH). Pass -Exe <path>, or run install.ps1 -Global."
 }
 
+function New-PointArgument {
+    param([string]$Text)
+    if (-not $Text) { return $null }
+    $xy = $Text -split ','
+    if ($xy.Count -ne 2) { throw "-Point needs 'x,y' (window pixels, top-left is 0,0)" }
+    return @{ x = [int]$xy[0].Trim(); y = [int]$xy[1].Trim() }
+}
+
 function New-ToolArguments {
     $a = @{}
     switch ($Command.ToLowerInvariant()) {
@@ -119,24 +130,36 @@ function New-ToolArguments {
                      $a.to = $Target; $a.content = $Content
                      if ($DryRun) { $a.dry_run = $true }
                      if ($Mode) { $a.mode = $Mode }
+                     $p = New-PointArgument $Point
+                     if ($p) { $a.point = $p }
                      return @{ tool = 'wechat_send_text'; args = $a } }
         'sendfile' { if (-not $Target -or -not $Content) { throw 'sendfile needs <to> <path>' }
                      $a.to = $Target; $a.path = (Resolve-Path -LiteralPath $Content).Path
                      if ($DryRun) { $a.dry_run = $true }
                      if ($Mode) { $a.mode = $Mode }
+                     $p = New-PointArgument $Point
+                     if ($p) { $a.point = $p }
                      return @{ tool = 'wechat_send_file'; args = $a } }
         'sendimage'{ if (-not $Target -or -not $Content) { throw 'sendimage needs <to> <url-or-path>' }
                      $a.to = $Target; $a.image = $Content
                      if ($DryRun) { $a.dry_run = $true }
                      if ($Mode) { $a.mode = $Mode }
+                     $p = New-PointArgument $Point
+                     if ($p) { $a.point = $p }
                      return @{ tool = 'wechat_send_image'; args = $a } }
+        'screenshot'{ if ($Target) { $a.search = $Target }
+                     if ($Json) {
+                         $parsed = $Json | ConvertFrom-Json -AsHashtable
+                         foreach ($k in $parsed.Keys) { $a[$k] = $parsed[$k] }
+                     }
+                     return @{ tool = 'wechat_screenshot'; args = $a } }
         'keys'     { if ($Out) { $a.out_path = $Out }
                      return @{ tool = 'wechat_extract_keys'; args = $a } }
         'raw'      { if (-not $Target) { throw 'raw needs <toolName>' }
                      $parsed = @{}
                      if ($Json) { $parsed = $Json | ConvertFrom-Json -AsHashtable }
                      return @{ tool = $Target; args = $parsed } }
-        default    { throw "unknown command '$Command' (status unread sessions read contacts send sendfile sendimage keys raw)" }
+        default    { throw "unknown command '$Command' (status unread sessions read contacts send sendfile sendimage screenshot keys raw)" }
     }
 }
 

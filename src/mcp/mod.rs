@@ -3,9 +3,11 @@
 //! 子命令 `wechat-automation mcp` 启动后只读 stdin / 写 stdout，stdout 上
 //! **只能**出现协议报文（日志走 stderr，见 `log.rs`），否则客户端会解析失败。
 //!
-//! 工具面分两类：
+//! 工具面分三类：
 //! - 写：`wechat_send_text` / `wechat_send_image` / `wechat_send_file`，复用
 //!   `wechat::Controller`（UI Automation），失败可降级 `visual`（截图 + OCR）；
+//! - 看：`wechat_screenshot` 只把微信窗口截图交给宿主的多模态模型，工具本身不做识别，
+//!   宿主看图后用 `point:{x,y}` 把窗口内坐标传回发送工具；
 //! - 读：`wechat_status` / `wechat_list_sessions` / `wechat_get_unread` /
 //!   `wechat_get_messages` / `wechat_search_contacts`，走本地库解密副本
 //!   （`wcdb` 模块），不驱动微信窗口。
@@ -15,6 +17,7 @@ pub mod outcome;
 pub mod protocol;
 pub mod read;
 pub mod send;
+pub mod shot;
 pub mod view;
 pub mod tools;
 

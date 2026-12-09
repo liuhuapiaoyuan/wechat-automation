@@ -10,7 +10,7 @@ impl Visual {
         match self.search_contact_step(name) {
             Ok((chosen, resolved_by)) => SendResult::ok(format!("已定位并激活会话「{}」", chosen))
                 .with_resolved_by(resolved_by),
-            Err(error) => error.fail(),
+            Err(error) => error.with_shot(self).fail(),
         }
     }
 
@@ -22,10 +22,14 @@ impl Visual {
                 chosen
             ))
             .with_resolved_by(resolved_by),
-            Err(error) => error.fail(),
+            Err(error) => error.with_shot(self).fail(),
         }
     }
 
+    /// 尝试点一下「搜索」占位文字；找不到就返回 false。
+    ///
+    /// 刻意不按固定几何比例盲点：窗口布局一变（不同微信版本 / 缩放）就会点到
+    /// 顶部的「+」菜单，后面的输入全被送进弹窗。
     fn click_search_box(&self) -> bool {
         let found = self
             .ocr_fraction(0.0, 0.0, 0.60, 0.10)
@@ -39,29 +43,39 @@ impl Visual {
                         frame.screen_point(cx, cy)
                     })
             });
-        if let Some((sx, sy)) = found {
-            log_info!(
-                TARGET,
-                "Ctrl+F 未打开搜索，回落到点击搜索框文字 ({}, {})",
-                sx,
-                sy
-            );
-            click_and_restore(sx, sy, 0.45);
-            util::sleep(0.25);
-            return true;
+        match found {
+            Some((sx, sy)) => {
+                log_info!(
+                    TARGET,
+                    "按 OCR 找到的「搜索」文字点击搜索框 ({}, {})",
+                    sx,
+                    sy
+                );
+                click_and_restore(sx, sy, 0.45);
+                util::sleep(0.25);
+                true
+            }
+            None => {
+                log_info!(
+                    TARGET,
+                    "没识别到搜索框文字，依赖 Ctrl+F 已聚焦，不按几何位置盲点"
+                );
+                false
+            }
         }
-        let Ok(rect) = self.window_rect() else {
-            return false;
-        };
-        let sx = (rect.left as f64 + rect.width() as f64 * SEARCH_BOX_CLICK_X).round() as i32;
-        let sy = (rect.top as f64 + rect.height() as f64 * SEARCH_BOX_CLICK_Y).round() as i32;
-        log_info!(TARGET, "搜索框文字未识别，按几何位置点击 ({}, {})", sx, sy);
-        click_and_restore(sx, sy, 0.45);
-        util::sleep(0.25);
-        true
     }
 
-    fn search_contact_step(&self, name: &str) -> Result<(String, String), StepError> {
+    /// 只做「Ctrl+F → 点搜索框 → 输入名字 → 等结果」这一步，不点击任何结果。
+    ///
+    /// 截图工具（`shot`）复用它：先把搜索结果停在屏幕上，再由宿主的多模态模型
+    /// 看图定位。发送工具带 `point` 时也会先调它，保证工具截图与宿主看到的布局
+    /// 是同一份。
+    pub fn prepare_search(&self, name: &str) -> Result<(), String> {
+        self.prepare_search_step(name)
+            .map_err(|error| format!("{}（{}）", error.message, error.code))
+    }
+
+    fn prepare_search_step(&self, name: &str) -> Result<(), StepError> {
         let target = ocr::normalize(name);
         if target.is_empty() {
             return Err(StepError::new("INVALID_CONTACT", "接收者名称不能为空"));
@@ -71,12 +85,8 @@ impl Visual {
         input::send_keys_default("{Ctrl}f")
             .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
         util::sleep(0.4);
-        if !self.click_search_box() {
-            return Err(StepError::new(
-                "SEARCH_BOX_NOT_FOUND",
-                "没找到微信搜索框（窗口尺寸获取失败），已中止，避免把联系人名输入到其他位置。",
-            ));
-        }
+        // Ctrl+F 在微信 4.x 已能聚焦搜索框；点占位文字只是兜底，找不到也不盲点。
+        let _ = self.click_search_box();
         input::send_keys_default("{Ctrl}a{Back}")
             .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
         util::sleep(0.15);
@@ -89,6 +99,32 @@ impl Visual {
         input::send_keys_default("{Ctrl}v")
             .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
         util::sleep(0.9);
+        // 核验搜索框里确实出现了这个名字：否则说明输入跑进了弹窗/聊天输入框，
+        // 后面按坐标点击会点错人，必须在这里就失败。
+        let typed = self
+            .ocr_fraction(0.0, 0.0, 0.60, 0.10)
+            .map(|(_frame, text)| ocr::normalize(&text.joined_text()))
+            .unwrap_or_default();
+        if !typed.contains(&target) {
+            let _ = input::send_keys_default("{Esc}");
+            return Err(StepError::new(
+                "SEARCH_BOX_NOT_FOUND",
+                format!(
+                    "搜索框里没出现「{}」（OCR 识别到「{}」），已中止，避免点到别处或发错人",
+                    name,
+                    clip_text(&typed, 40)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn search_contact_step(&self, name: &str) -> Result<(String, String), StepError> {
+        self.prepare_search_step(name)?;
+        if let Some((px, py)) = self.point {
+            return self.click_point_and_verify(name, px, py);
+        }
+        let target = ocr::normalize(name);
         let (frame, text) = self
             .ocr_fraction(
                 0.0,
@@ -107,6 +143,11 @@ impl Visual {
         let choice = match choose_candidate(&candidates, name, &self.llm) {
             Ok(choice) => choice,
             Err(mut error) => {
+                // 截图必须在按 Esc 之前拍：此时搜索结果还停在屏幕上，
+                // 调用方的多模态模型才能看到「到底搜出了什么」。
+                error.shot = crate::shot::capture_window(self, None)
+                    .ok()
+                    .map(|shot| shot.path);
                 let _ = input::send_keys_default("{Esc}");
                 util::sleep(0.2);
                 error.candidates = infos;
@@ -132,9 +173,50 @@ impl Visual {
         if let Err(mut error) = self.verify_title_step(&chosen) {
             error.candidates = infos;
             error.resolved_by = Some(choice.resolved_by.to_string());
-            return Err(error);
+            return Err(error.with_shot(self));
         }
         Ok((chosen, choice.resolved_by.to_string()))
+    }
+
+    /// 按调用方给的窗口内坐标点击会话，再核验标题。
+    ///
+    /// 坐标为窗口内像素、左上角为 (0, 0)，与 `screenshot` 返回的窗口尺寸一致。
+    /// 点击前会重新搜索一遍，保证屏幕布局和调用方看图时一致，窗口被拖动也不受影响。
+    fn click_point_and_verify(
+        &self,
+        name: &str,
+        px: i32,
+        py: i32,
+    ) -> Result<(String, String), StepError> {
+        let rect = self
+            .window_rect()
+            .map_err(|error| StepError::new("WINDOW_NOT_FOUND", error))?;
+        let width = rect.width();
+        let height = rect.height();
+        if px < 0 || py < 0 || px >= width || py >= height {
+            return Err(StepError::new(
+                "POINT_OUT_OF_WINDOW",
+                format!(
+                    "point ({}, {}) 超出微信窗口范围 {}x{}（窗口内坐标，从左上角 0,0 开始）",
+                    px, py, width, height
+                ),
+            ));
+        }
+        let (sx, sy) = (rect.left + px, rect.top + py);
+        log_info!(
+            TARGET,
+            "按调用方给的窗口内坐标点击会话「{}」: point=({}, {}) -> 屏幕 ({}, {})",
+            name,
+            px,
+            py,
+            sx,
+            sy
+        );
+        click_and_restore(sx, sy, 0.7);
+        if let Err(error) = self.verify_title_step(name) {
+            return Err(error.with_shot(self));
+        }
+        Ok((name.to_string(), "point".to_string()))
     }
 
     pub fn verify_title(&self, name: &str) -> SendResult {
@@ -200,7 +282,7 @@ impl Visual {
         let _guard = InputGuard::new(self.lock_mouse);
         match self.send_text_step(message) {
             Ok(()) => SendResult::ok("文本消息发送成功"),
-            Err(error) => error.fail(),
+            Err(error) => error.with_shot(self).fail(),
         }
     }
 

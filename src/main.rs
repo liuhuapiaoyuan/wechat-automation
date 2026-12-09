@@ -30,6 +30,7 @@ mod ocr;
 mod pb;
 mod queue;
 mod send;
+mod shot;
 mod uia;
 mod uia_gen;
 mod util;
@@ -50,6 +51,7 @@ fn usage() {
     println!("  send      命令行发送消息（等价于 skill_cli.py），加 --visual 走视觉兜底");
     println!("  monitor   微信掉线监控（等价于 monitor.py）");
     println!("  mcp       以 MCP 服务器运行（stdio JSON-RPC）：发送文本/图片/文件 + 只读拉取未读");
+    println!("  screenshot 截取微信窗口存成 PNG，交给宿主的多模态模型定位会话（工具本身不识别）");
     println!("  doctor    只读诊断：打印 UI Automation 树，排查找不到微信控件的问题");
     println!("  ocr       视觉兜底：用微信内置 / Windows 系统 OCR 识别微信窗口/图片文字（调参与排障）");
     println!("  bundle    生成微信内置 OCR 离线包（内置所需微信文件，不再依赖本机微信）");
@@ -91,6 +93,7 @@ fn main() {
         "doctor" => doctor::run(&rest),
         "send" => cli::run(&rest),
         "ocr" => visual::run_ocr_cli(&rest),
+        "screenshot" => shot::run_cli(&rest),
         "bundle" => bundle::run(&rest),
         "keys" => wcdb::memsniff::run_cli(&rest),
         "-h" | "--help" | "help" => {
@@ -100,7 +103,7 @@ fn main() {
         other if other.starts_with('-') => cli::run(&args),
         other => {
             eprintln!("未知子命令: {}", other);
-            eprintln!("可用子命令: serve | send | monitor | doctor | ocr | bundle | init | mcp | keys");
+            eprintln!("可用子命令: serve | send | monitor | doctor | ocr | screenshot | bundle | init | mcp | keys");
             2
         }
     };

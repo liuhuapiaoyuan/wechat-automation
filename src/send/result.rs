@@ -20,8 +20,11 @@ pub struct SendResult {
     pub message: String,
     /// 视觉模式：候选会话（搜索失败或存在歧义时才有值）。
     pub candidates: Vec<MatchInfo>,
-    /// 视觉模式：最终用哪种方式选定了会话（exact / prefix / llm / similarity）。
+    /// 视觉模式：最终用哪种方式选定了会话（exact / prefix / llm / similarity / point）。
     pub resolved_by: Option<String>,
+    /// 失败瞬间的窗口截图（PNG 路径）。视觉链路看不清/有歧义时附上，
+    /// 交给调用方（宿主的多模态模型）自己看图判断，而不是由工具猜。
+    pub shot: Option<String>,
 }
 
 impl SendResult {
@@ -32,6 +35,7 @@ impl SendResult {
             message: message.into(),
             candidates: Vec::new(),
             resolved_by: None,
+            shot: None,
         }
     }
 
@@ -42,6 +46,7 @@ impl SendResult {
             message: message.into(),
             candidates: Vec::new(),
             resolved_by: None,
+            shot: None,
         }
     }
 
@@ -52,6 +57,11 @@ impl SendResult {
 
     pub fn with_resolved_by(mut self, resolved_by: impl Into<String>) -> SendResult {
         self.resolved_by = Some(resolved_by.into());
+        self
+    }
+
+    pub fn with_shot(mut self, shot: impl Into<String>) -> SendResult {
+        self.shot = Some(shot.into());
         self
     }
 }

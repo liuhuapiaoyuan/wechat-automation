@@ -690,6 +690,9 @@ pub struct Visual {
     pub lock_mouse: bool,
     /// 可选的大模型决策配置（config.json 的 llm 段），只有候选有歧义时才会用到。
     pub llm: Option<LlmConfig>,
+    /// 调用方（宿主的多模态模型看图后）给出的窗口内坐标：给了就跳过 OCR 选行，
+    /// 直接点这个位置再核验标题 —— 让定位由外部视觉模型负责，工具不猜。
+    pub point: Option<(i32, i32)>,
 }
 
 impl Visual {
@@ -740,6 +743,7 @@ impl Visual {
             scale,
             lock_mouse,
             llm: None,
+            point: None,
         })
     }
 
@@ -773,6 +777,12 @@ impl Visual {
 
     pub fn with_lock_mouse(mut self, value: bool) -> Visual {
         self.lock_mouse = value;
+        self
+    }
+
+    /// 指定目标会话的窗口内坐标（宿主多模态模型看图后给出的点）。
+    pub fn with_point(mut self, point: Option<(i32, i32)>) -> Visual {
+        self.point = point;
         self
     }
 
@@ -900,8 +910,10 @@ struct StepError {
     message: String,
     /// 搜索结果里识别到的候选，失败时回传给调用方（Agent 可以据此改名重试）。
     candidates: Vec<MatchInfo>,
-    /// 成功/失败时最终是哪种方式确定的目标（exact / prefix / similar / llm）。
+    /// 成功/失败时最终是哪种方式确定的目标（exact / prefix / similar / llm / point）。
     resolved_by: Option<String>,
+    /// 失败瞬间的窗口截图（PNG 路径），交给宿主的多模态模型自己看。
+    shot: Option<String>,
 }
 
 impl StepError {
@@ -911,13 +923,25 @@ impl StepError {
             message: message.into(),
             candidates: Vec::new(),
             resolved_by: None,
+            shot: None,
         }
+    }
+
+    /// 失败时补一张窗口截图（已有就保留），让调用方可以看原图决定下一步。
+    fn with_shot(mut self, visual: &Visual) -> StepError {
+        if self.shot.is_none() {
+            self.shot = crate::shot::capture_window(visual, None)
+                .ok()
+                .map(|shot| shot.path);
+        }
+        self
     }
 
     fn fail(self) -> SendResult {
         let mut result = SendResult::fail(self.code, self.message);
         result.candidates = self.candidates;
         result.resolved_by = self.resolved_by;
+        result.shot = self.shot;
         result
     }
 }

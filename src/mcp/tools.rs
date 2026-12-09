@@ -9,6 +9,7 @@ use crate::json::Json;
 use crate::mcp::outcome::ToolOutcome;
 use crate::mcp::read;
 use crate::mcp::send::{self, Kind};
+use crate::mcp::shot;
 
 fn schema_str() -> Json {
     Json::obj(vec![("type", Json::str_of("string"))])
@@ -32,6 +33,59 @@ fn schema_mode() -> Json {
                 "auto（默认）先用 UI Automation，窗口不可用时自动降级视觉；uia 强制 UIA；visual 强制截图+OCR。",
             ),
         ),
+    ])
+}
+
+/// 目标会话的窗口内坐标（宿主多模态模型看图后给的定位点）。
+fn schema_point() -> Json {
+    Json::obj(vec![
+        ("type", Json::str_of("object")),
+        (
+            "description",
+            Json::str_of("可选：目标会话的窗口内坐标（左上角为 0,0，与 wechat_screenshot 返回的窗口尺寸一致），通常是宿主看了截图后回填；给了就跳过 OCR 选行，直接点该坐标并核验标题。"),
+        ),
+        (
+            "properties",
+            Json::obj(vec![
+                ("x", Json::obj(vec![("type", Json::str_of("integer"))])),
+                ("y", Json::obj(vec![("type", Json::str_of("integer"))])),
+            ]),
+        ),
+        (
+            "required",
+            Json::Arr(vec![Json::str_of("x"), Json::str_of("y")]),
+        ),
+        ("additionalProperties", Json::Bool(false)),
+    ])
+}
+
+/// 截图区域（窗口内像素，左上角为 0,0）。
+fn schema_region() -> Json {
+    Json::obj(vec![
+        ("type", Json::str_of("object")),
+        (
+            "description",
+            Json::str_of("可选：只截窗口内的这块区域（窗口内像素，左上角为 0,0）"),
+        ),
+        (
+            "properties",
+            Json::obj(vec![
+                ("x", Json::obj(vec![("type", Json::str_of("integer"))])),
+                ("y", Json::obj(vec![("type", Json::str_of("integer"))])),
+                ("width", Json::obj(vec![("type", Json::str_of("integer"))])),
+                ("height", Json::obj(vec![("type", Json::str_of("integer"))])),
+            ]),
+        ),
+        (
+            "required",
+            Json::Arr(vec![
+                Json::str_of("x"),
+                Json::str_of("y"),
+                Json::str_of("width"),
+                Json::str_of("height"),
+            ]),
+        ),
+        ("additionalProperties", Json::Bool(false)),
     ])
 }
 
@@ -90,6 +144,7 @@ pub fn list() -> Json {
                             ]),
                         ),
                         ("mode", schema_mode()),
+                        ("point", schema_point()),
                         (
                             "dry_run",
                             Json::obj(vec![
@@ -145,6 +200,7 @@ pub fn list() -> Json {
                             ]),
                         ),
                         ("mode", schema_mode()),
+                        ("point", schema_point()),
                         ("dry_run", schema_bool()),
                         ("confirm", schema_bool()),
                     ]),
@@ -180,6 +236,7 @@ pub fn list() -> Json {
                             ]),
                         ),
                         ("mode", schema_mode()),
+                        ("point", schema_point()),
                         ("dry_run", schema_bool()),
                         ("confirm", schema_bool()),
                     ]),
@@ -191,6 +248,31 @@ pub fn list() -> Json {
                 ("additionalProperties", Json::Bool(false)),
             ]),
             annotations("发送文件", false, true, false),
+        ),
+        tool(
+            "wechat_screenshot",
+            "把微信窗口截图保存成 PNG，返回文件路径 + 窗口矩形。工具不做任何识别，由宿主的多模态模型自己看图定位；可选 search：先搜索该名字、把结果停在屏幕上再截图。看到目标会话后，把窗口内坐标用 point:{x,y} 传给 wechat_send_* 即可。",
+            Json::obj(vec![
+                ("type", Json::str_of("object")),
+                (
+                    "properties",
+                    Json::obj(vec![
+                        (
+                            "search",
+                            Json::obj(vec![
+                                ("type", Json::str_of("string")),
+                                (
+                                    "description",
+                                    Json::str_of("可选：先搜索这个名字再截图（会激活微信窗口），方便宿主在结果列表里认人"),
+                                ),
+                            ]),
+                        ),
+                        ("region", schema_region()),
+                    ]),
+                ),
+                ("additionalProperties", Json::Bool(false)),
+            ]),
+            annotations("截取微信窗口", true, false, true),
         ),
         tool(
             "wechat_list_sessions",
@@ -419,6 +501,7 @@ const ROUTES: &[(&str, Handler)] = &[
     ("wechat_send_text", send_text),
     ("wechat_send_image", send_image),
     ("wechat_send_file", send_file),
+    ("wechat_screenshot", shot::tool_screenshot),
     ("wechat_list_sessions", read::tool_list_sessions),
     ("wechat_get_unread", read::tool_get_unread),
     ("wechat_get_messages", read::tool_get_messages),
