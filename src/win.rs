@@ -18,6 +18,72 @@ pub type HANDLE = *mut c_void;
 pub type HINTERNET = *mut c_void;
 pub type SOCKET = usize;
 pub type DWORD = u32;
+
+/// `PROCESSENTRY32W`：Toolhelp 快照里的进程条目（只用到前几个字段和 exe 名）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PROCESSENTRY32W {
+    pub dw_size: u32,
+    pub cnt_usage: u32,
+    pub th32_process_id: u32,
+    pub th32_default_heap_id: usize,
+    pub th32_module_id: u32,
+    pub cnt_threads: u32,
+    pub th32_parent_process_id: u32,
+    pub pc_pri_class_base: i32,
+    pub dw_flags: u32,
+    pub sz_exe_file: [u16; 260],
+}
+
+impl Default for PROCESSENTRY32W {
+    fn default() -> PROCESSENTRY32W {
+        PROCESSENTRY32W {
+            dw_size: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0; 260],
+        }
+    }
+}
+
+/// `MEMORY_BASIC_INFORMATION`（x64 布局，48 字节）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MEMORY_BASIC_INFORMATION {
+    pub base_address: usize,
+    pub allocation_base: usize,
+    pub allocation_protect: u32,
+    pub partition_id: u16,
+    pub pad1: u16,
+    pub region_size: usize,
+    pub state: u32,
+    pub protect: u32,
+    pub kind: u32,
+    pub pad2: u32,
+}
+
+impl Default for MEMORY_BASIC_INFORMATION {
+    fn default() -> MEMORY_BASIC_INFORMATION {
+        MEMORY_BASIC_INFORMATION {
+            base_address: 0,
+            allocation_base: 0,
+            allocation_protect: 0,
+            partition_id: 0,
+            pad1: 0,
+            region_size: 0,
+            state: 0,
+            protect: 0,
+            kind: 0,
+            pad2: 0,
+        }
+    }
+}
 pub type UINT = u32;
 pub type LPCWSTR = *const u16;
 pub type HMODULE = isize;
@@ -363,6 +429,22 @@ extern "system" {
     pub fn GetProcAddress(module: HMODULE, name: *const i8) -> *mut c_void;
     pub fn FreeLibrary(module: HMODULE) -> BOOL;
     pub fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
+    pub fn CreateToolhelp32Snapshot(flags: DWORD, pid: DWORD) -> HANDLE;
+    pub fn Process32FirstW(snapshot: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn Process32NextW(snapshot: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn VirtualQueryEx(
+        process: HANDLE,
+        address: usize,
+        buffer: *mut MEMORY_BASIC_INFORMATION,
+        length: usize,
+    ) -> usize;
+    pub fn ReadProcessMemory(
+        process: HANDLE,
+        base: *const u8,
+        buffer: *mut u8,
+        size: usize,
+        read: *mut usize,
+    ) -> BOOL;
     pub fn QueryFullProcessImageNameW(
         process: HANDLE,
         flags: DWORD,
@@ -982,6 +1064,10 @@ pub struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
 #[link(name = "kernel32")]
 extern "system" {
     pub fn CloseHandle(object: HANDLE) -> BOOL;
+    /// 跨进程命名互斥量：MCP / serve / send 三个入口共用一把发送锁。
+    pub fn CreateMutexW(attributes: *mut c_void, initial_owner: BOOL, name: LPCWSTR) -> HANDLE;
+    pub fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
+    pub fn ReleaseMutex(mutex: HANDLE) -> BOOL;
     pub fn CreateJobObjectW(attributes: *mut c_void, name: LPCWSTR) -> HANDLE;
     pub fn SetInformationJobObject(
         job: HANDLE,

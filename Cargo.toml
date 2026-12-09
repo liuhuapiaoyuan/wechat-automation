@@ -5,8 +5,12 @@ edition = "2021"
 description = "WeChat PC automation HTTP API service (zero-dependency Rust rewrite)"
 license = "MIT"
 
-# NOTE: intentionally empty. This crate has ZERO dependencies.
+# 除下面这个 vendored 的纯 Rust zstd 解码器外，没有任何第三方依赖：
+# 微信 4.x 会对部分消息内容（WCDB_CT_message_content = 4）做 zstd 压缩，
+# 解码需要完整实现 FSE/Huffman，自己写不现实，因此把 ruzstd（MIT）整份源码
+# 放进 vendor/ruzstd 并关闭其 hash 特性（该特性会拉入 twox-hash）。
 [dependencies]
+ruzstd = { path = "vendor/ruzstd", default-features = true }
 
 [[bin]]
 name = "wechat-automation"

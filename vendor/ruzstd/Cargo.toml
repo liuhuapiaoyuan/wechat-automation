@@ -1,0 +1,18 @@
+[package]
+name = "ruzstd"
+version = "0.8.1"
+edition = "2018"
+description = "A decoder for the zstd compression format (vendored, hash feature disabled)"
+license = "MIT"
+
+[lib]
+name = "ruzstd"
+path = "src/lib.rs"
+
+# 只保留解码与 std 支持：禁用 hash，避免引入 twox-hash 依赖。
+[features]
+rustc-dep-of-std = []
+fuzz_exports = []
+hash = []
+default = ["std"]
+std = []
