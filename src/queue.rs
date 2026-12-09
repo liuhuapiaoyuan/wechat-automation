@@ -500,7 +500,7 @@ fn process_queue(
                 log_error!(
                     TARGET,
                     "处理消息时发生错误: {}",
-                    panic_message(payload.as_ref())
+                    util::panic_message(payload.as_ref())
                 );
                 // 发送异常后窗口状态未知，下一次必须重新搜索联系人。
                 session_contact = None;
@@ -518,16 +518,6 @@ fn process_queue(
     }
 
     log_info!(TARGET, "消息处理线程已退出");
-}
-
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        return (*text).to_string();
-    }
-    if let Some(text) = payload.downcast_ref::<String>() {
-        return text.clone();
-    }
-    "未知异常".to_string()
 }
 
 #[cfg(test)]

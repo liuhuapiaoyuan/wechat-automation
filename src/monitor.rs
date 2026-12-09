@@ -95,22 +95,11 @@ pub fn run() -> i32 {
             log_error!(
                 TARGET,
                 "监控循环发生异常: {}",
-                panic_message(payload.as_ref())
+                util::panic_message(payload.as_ref())
             );
         }
 
         util::sleep(monitor_interval);
-    }
-}
-
-/// 把 catch_unwind 捕获的 panic 载荷转成可读文本。
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        (*text).to_string()
-    } else if let Some(text) = payload.downcast_ref::<String>() {
-        text.clone()
-    } else {
-        "未知异常".to_string()
     }
 }
 

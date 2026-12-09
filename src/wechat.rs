@@ -11,7 +11,7 @@ use crate::clipboard;
 use crate::config;
 use crate::http_client;
 use crate::image;
-use crate::keys;
+use crate::input;
 use crate::md5;
 use crate::uia::{Element, Spec};
 use crate::uia_gen;
@@ -30,58 +30,9 @@ const CHAT_TITLE_AUTOMATION_ID: &str = "content_view.top_content_view.title_h_vi
 
 const IMAGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
 
-/// 视觉模式搜索到的候选会话。失败时随结果一起返回，方便调用方
-/// （人或大模型）判断是否该换一个名字重试。
-#[derive(Clone, Debug)]
-pub struct MatchInfo {
-    pub text: String,
-    pub section: String,
-    pub score: f64,
-}
-
-/// Result of a controller operation (mirrors the Python SendResult).
-#[derive(Clone, Debug)]
-pub struct SendResult {
-    pub success: bool,
-    pub code: String,
-    pub message: String,
-    /// 视觉模式：候选会话（搜索失败或存在歧义时才有值）。
-    pub candidates: Vec<MatchInfo>,
-    /// 视觉模式：最终用哪种方式选定了会话（exact / prefix / llm / similarity）。
-    pub resolved_by: Option<String>,
-}
-
-impl SendResult {
-    pub fn ok(message: impl Into<String>) -> SendResult {
-        SendResult {
-            success: true,
-            code: "OK".to_string(),
-            message: message.into(),
-            candidates: Vec::new(),
-            resolved_by: None,
-        }
-    }
-
-    pub fn fail(code: &str, message: impl Into<String>) -> SendResult {
-        SendResult {
-            success: false,
-            code: code.to_string(),
-            message: message.into(),
-            candidates: Vec::new(),
-            resolved_by: None,
-        }
-    }
-
-    pub fn with_candidates(mut self, candidates: Vec<MatchInfo>) -> SendResult {
-        self.candidates = candidates;
-        self
-    }
-
-    pub fn with_resolved_by(mut self, resolved_by: impl Into<String>) -> SendResult {
-        self.resolved_by = Some(resolved_by.into());
-        self
-    }
-}
+// 结果类型是跨后端的共享契约，定义在 `send::result`；这里保留再导出，
+// 让历史调用点（`wechat::SendResult` / `wechat::MatchInfo`）继续可用。
+pub use crate::send::result::{MatchInfo, SendResult};
 
 pub struct Controller {
     lock_mouse_during_send: bool,
@@ -225,49 +176,17 @@ impl Controller {
     /// Resolve a local file path the same way the Python controller does.
     pub fn resolve_local_file(&self, file_path: &str) -> (SendResult, Option<PathBuf>) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.resolve_local_file_inner(file_path)
+            crate::send::paths::resolve_local_file(file_path)
         }));
         match result {
-            Ok(value) => value,
+            Ok(Ok(path)) => (SendResult::ok("本地文件路径有效"), Some(path)),
+            Ok(Err(failure)) => (failure, None),
             Err(payload) => {
-                let message = format!("解析本地文件路径异常: {}", panic_message(payload.as_ref()));
+                let message = format!("解析本地文件路径异常: {}", util::panic_message(payload.as_ref()));
                 log_error!(TARGET, "{}", message);
                 (SendResult::fail("LOCAL_FILE_PATH_ERROR", message), None)
             }
         }
-    }
-
-    fn resolve_local_file_inner(&self, file_path: &str) -> (SendResult, Option<PathBuf>) {
-        let expanded = util::expand_user(&util::expand_vars(util::strip_quotes(file_path)));
-        let raw = PathBuf::from(&expanded);
-        let absolute = if raw.is_absolute() {
-            raw.clone()
-        } else {
-            util::current_dir().join(&raw)
-        };
-        let resolved = match std::fs::canonicalize(&absolute) {
-            Ok(value) => value,
-            Err(_) => absolute.clone(),
-        };
-        if !resolved.exists() {
-            return (
-                SendResult::fail(
-                    "LOCAL_FILE_NOT_FOUND",
-                    format!("本地文件不存在: {}", resolved.display()),
-                ),
-                None,
-            );
-        }
-        if !resolved.is_file() {
-            return (
-                SendResult::fail(
-                    "LOCAL_FILE_INVALID",
-                    format!("路径不是文件，暂不支持发送目录: {}", resolved.display()),
-                ),
-                None,
-            );
-        }
-        (SendResult::ok("本地文件路径有效"), Some(resolved))
     }
 
     fn find_main_window(&mut self) -> Option<Element> {
@@ -301,7 +220,7 @@ impl Controller {
             "未找到微信窗口，尝试使用快捷键 Ctrl+Alt+W 唤醒微信..."
         );
         // Python 的 auto.SendKeys 自带 waitTime=0.5，随后再 sleep(1.0)。
-        let _ = keys::send_keys("{Ctrl}{Alt}w", 0.01);
+        let _ = input::send_keys("{Ctrl}{Alt}w", 0.01);
         util::sleep(1.5);
         if let Some(window) = self.find_main_window() {
             if window.is_valid() {
@@ -406,7 +325,7 @@ impl Controller {
 
         // Method 1: the global Ctrl+F shortcut.
         // Python 的 auto.SendKeys 自带 waitTime=0.5，此处补足后再等 0.3。
-        let _ = keys::send_keys("{Ctrl}f", 0.01);
+        let _ = input::send_keys("{Ctrl}f", 0.01);
         util::sleep(0.8);
         if let Some(focused) = Element::focused() {
             let class_name = focused.class_name();
@@ -480,7 +399,7 @@ impl Controller {
         match attempt {
             Ok(result) => result,
             Err(payload) => {
-                let message = format!("从会话列表激活失败: {}", panic_message(payload.as_ref()));
+                let message = format!("从会话列表激活失败: {}", util::panic_message(payload.as_ref()));
                 log_debug!(TARGET, "{}", message);
                 SendResult::fail("SESSION_ACTIVATE_ERROR", message)
             }
@@ -541,7 +460,7 @@ impl Controller {
     /// (0.5s) just like uiautomation's Control.SendKeys does.
     fn type_into(control: &Element, text: &str, interval: f64) {
         control.set_focus();
-        let _ = keys::send_keys(text, interval);
+        let _ = input::send_keys(text, interval);
         util::sleep(0.5);
     }
 
@@ -563,7 +482,7 @@ impl Controller {
                 let message = format!(
                     "搜索联系人 '{}' 异常: {}",
                     contact_name,
-                    panic_message(payload.as_ref())
+                    util::panic_message(payload.as_ref())
                 );
                 log_error!(TARGET, "{}", message);
                 SendResult::fail("CONTACT_SEARCH_ERROR", message)
@@ -621,7 +540,7 @@ impl Controller {
                 TARGET,
                 "搜索时剪贴板设置失败，使用 SendKeys 方式（仅推荐英文）"
             );
-            let escaped = keys::escape_text(&target);
+            let escaped = input::escape_text(&target);
             Self::type_into(&search_box, &escaped, 0.05);
             util::sleep(0.8);
         }
@@ -717,7 +636,7 @@ impl Controller {
                     target
                 );
                 // Python 的 auto.SendKeys 自带 waitTime=0.5。
-                let _ = keys::send_keys("{Esc}", 0.01);
+                let _ = input::send_keys("{Esc}", 0.01);
                 util::sleep(0.7);
                 let message = format!(
                     "未在微信联系人/群聊/功能分组中找到与「{}」完全匹配的会话，为防止误发已安全取消操作。",
@@ -852,7 +771,7 @@ impl Controller {
         match result {
             Ok(value) => value,
             Err(payload) => {
-                let message = format!("发送文本消息异常: {}", panic_message(payload.as_ref()));
+                let message = format!("发送文本消息异常: {}", util::panic_message(payload.as_ref()));
                 log_error!(TARGET, "{}", message);
                 SendResult::fail("SEND_TEXT_ERROR", message)
             }
@@ -902,7 +821,7 @@ impl Controller {
                 TARGET,
                 "剪贴板设置失败，尝试使用 SendKeys 方式（仅推荐英文）"
             );
-            let mut escaped = keys::escape_text(message);
+            let mut escaped = input::escape_text(message);
             escaped.push_str("{Enter}");
             Self::type_into(&chat_edit, &escaped, 0.05);
         } else {
@@ -927,7 +846,7 @@ impl Controller {
             Err(payload) => {
                 let message = format!(
                     "下载图片过程中发生异常: {}",
-                    panic_message(payload.as_ref())
+                    util::panic_message(payload.as_ref())
                 );
                 log_error!(TARGET, "{}", message);
                 (SendResult::fail("IMAGE_DOWNLOAD_ERROR", message), None)
@@ -1114,7 +1033,7 @@ impl Controller {
         match result {
             Ok(value) => value,
             Err(payload) => {
-                let message = format!("发送图片异常: {}", panic_message(payload.as_ref()));
+                let message = format!("发送图片异常: {}", util::panic_message(payload.as_ref()));
                 log_error!(TARGET, "{}", message);
                 SendResult::fail("SEND_IMAGE_ERROR", message)
             }
@@ -1193,7 +1112,7 @@ impl Controller {
         match result {
             Ok(value) => value,
             Err(payload) => {
-                let message = format!("发送本地文件异常: {}", panic_message(payload.as_ref()));
+                let message = format!("发送本地文件异常: {}", util::panic_message(payload.as_ref()));
                 log_error!(TARGET, "{}", message);
                 SendResult::fail("SEND_FILE_ERROR", message)
             }
@@ -1380,16 +1299,5 @@ impl Controller {
             "发送成功: 已向「{}」发送本地文件「{}」。",
             contact_name, resolved_text
         ))
-    }
-}
-
-/// 把 catch_unwind 捕获的 panic 载荷转成可读文本。
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        (*text).to_string()
-    } else if let Some(text) = payload.downcast_ref::<String>() {
-        text.clone()
-    } else {
-        "未知异常".to_string()
     }
 }

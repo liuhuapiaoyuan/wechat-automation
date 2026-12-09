@@ -202,6 +202,20 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { y + 1 } else { y }, month, day)
 }
 
+/// 把 `catch_unwind` 捕获的 panic 载荷转成可读文本。
+///
+/// 发送、队列、CLI、监控、MCP 都要在边界处把 panic 变成一条错误信息，
+/// 统一放这里，避免每个模块复制一份且回退文案不一致。
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "未知错误".to_string()
+    }
+}
+
 #[cfg(test)]
 mod time_tests {
     use super::*;
@@ -219,5 +233,15 @@ mod time_tests {
             let (y, m, d) = civil_from_days(value);
             assert_eq!(days_from_civil(y, m as i64, d as i64), value);
         }
+    }
+
+    #[test]
+    fn panic_message_reads_supported_payloads() {
+        let text: Box<dyn std::any::Any + Send> = Box::new("boom");
+        assert_eq!(panic_message(text.as_ref()), "boom");
+        let owned: Box<dyn std::any::Any + Send> = Box::new(String::from("坏了"));
+        assert_eq!(panic_message(owned.as_ref()), "坏了");
+        let other: Box<dyn std::any::Any + Send> = Box::new(42u8);
+        assert_eq!(panic_message(other.as_ref()), "未知错误");
     }
 }

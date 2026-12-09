@@ -1,15 +1,17 @@
-//! 发送类工具的实现：复用 `wechat::Controller`（UI Automation），失败可降级
-//! `visual`（截图 + OCR）。所有发送都串行化在一把跨进程命名互斥量后面，
-//! 避免 MCP 与 `serve` 同时操作微信窗口。
+//! 发送类工具的接入层：参数校验、确认（require_confirm）、跨进程发送锁、
+//! 结果 JSON 组装。真正的后端选择与降级策略在 `crate::send::dispatch`，
+//! 这里不再复制「UIA 失败再走视觉」的分支。
+//!
+//! 所有发送都串行化在一把跨进程命名互斥量后面，避免 MCP 与 `serve`
+//! 同时操作微信窗口。
 
 use crate::json::Json;
 use crate::mcp::outcome::{code, ToolOutcome};
+use crate::send::{dispatch, SendResult};
 use crate::util;
-use crate::wechat::SendResult;
 use std::path::Path;
 use std::time::Instant;
 
-mod backend;
 mod lock;
 mod status;
 
@@ -17,69 +19,8 @@ use lock::SendLock;
 
 pub const TARGET: &str = "mcp";
 
+pub(crate) use crate::send::{Kind, Mode};
 pub(crate) use status::status_json;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Text,
-    Image,
-    File,
-}
-
-impl Kind {
-    pub fn action(self) -> &'static str {
-        match self {
-            Kind::Text => "sendtext",
-            Kind::Image => "sendpic",
-            Kind::File => "sendfile",
-        }
-    }
-
-    fn error_code(self) -> &'static str {
-        match self {
-            Kind::Text => "SEND_TEXT_ERROR",
-            Kind::Image => "SEND_IMAGE_ERROR",
-            Kind::File => "SEND_FILE_ERROR",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Kind::Text => "文本",
-            Kind::Image => "图片",
-            Kind::File => "文件",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
-    Auto,
-    Uia,
-    Visual,
-}
-
-impl Mode {
-    pub(crate) fn parse(value: Option<&str>) -> Result<Mode, String> {
-        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-            None | Some("") | Some("auto") => Ok(Mode::Auto),
-            Some("uia") => Ok(Mode::Uia),
-            Some("visual") => Ok(Mode::Visual),
-            Some(other) => Err(format!(
-                "mode 取值无效: {}（可选 auto / uia / visual）",
-                other
-            )),
-        }
-    }
-
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Mode::Auto => "auto",
-            Mode::Uia => "uia",
-            Mode::Visual => "visual",
-        }
-    }
-}
 
 use crate::mcp::config;
 
@@ -188,7 +129,7 @@ pub fn tool_send(kind: Kind, args: &Json) -> ToolOutcome {
 
     let started = Instant::now();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        backend::dispatch(kind, &to, &content, mode, dry_run)
+        dispatch(kind, &to, &content, mode, dry_run)
     }));
     drop(lock);
 
@@ -201,22 +142,12 @@ pub fn tool_send(kind: Kind, args: &Json) -> ToolOutcome {
             }
         }
         Err(payload) => {
-            let message = panic_message(payload.as_ref());
+            let message = util::panic_message(payload.as_ref());
             ToolOutcome::fail(
                 "MCP_SEND_EXCEPTION",
                 format!("发送过程中发生异常: {}", message),
             )
         }
-    }
-}
-
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        (*text).to_string()
-    } else if let Some(text) = payload.downcast_ref::<String>() {
-        text.clone()
-    } else {
-        "未知错误".to_string()
     }
 }
 

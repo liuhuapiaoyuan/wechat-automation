@@ -5,9 +5,9 @@ use crate::mcp::config::config_path;
 use crate::mcp::protocol;
 use crate::win;
 
-use super::backend::probe_uia;
 use super::lock::SendLock;
 use super::{default_mode, require_confirm};
+use crate::send::probe_uia;
 
 pub(crate) fn status_json() -> Json {
     let cfg_path = config_path();

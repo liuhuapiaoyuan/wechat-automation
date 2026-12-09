@@ -288,17 +288,6 @@ fn dumps_result_object(
     out
 }
 
-/// 把 catch_unwind 捕获的 panic 载荷转成可读文本（panic! 的字面量或 String）。
-fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(text) = payload.downcast_ref::<&str>() {
-        (*text).to_string()
-    } else if let Some(text) = payload.downcast_ref::<String>() {
-        text.clone()
-    } else {
-        "未知错误".to_string()
-    }
-}
-
 /// 检测 API 服务是否可访问（自动检测用），超时 1 秒。
 ///
 /// 用 get_raw 保留原始响应：401 等非 2xx 也能读到 body，只有 200 + status=healthy
@@ -341,6 +330,9 @@ fn send_via_api(host: &str, port: u16, token: &str, options: &Options) -> Result
 }
 
 /// 视觉兜底模式：不用 UI Automation，改用截图 + 中文 OCR（微信内置优先）定位会话与核验内容。
+///
+/// 后端调度（选哪个后端、dry-run 语义、锁鼠标覆盖）统一在 `send::run_visual`，
+/// 这里只负责 CLI 开关与结果输出。
 fn run_visual(options: &Options) -> i32 {
     // 两个开关都没给时保留 config.json 里的 lock_mouse_during_send 取值。
     let lock_mouse = if options.lock_mouse {
@@ -350,31 +342,16 @@ fn run_visual(options: &Options) -> i32 {
     } else {
         None
     };
+    let kind = crate::send::Kind::parse_action(&options.action);
 
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let base = match crate::visual::Visual::from_config() {
-            Ok(value) => value,
-            Err(error) => {
-                return crate::wechat::SendResult::fail("VISUAL_UNAVAILABLE", error);
-            }
-        };
-        let visual = match lock_mouse {
-            Some(value) => base.with_lock_mouse(value),
-            None => base,
-        };
-        if options.dry_run {
-            // --dry-run：只搜索 + 点击 + 标题核验，不碰输入框、不按回车。
-            return visual.resolve_contact(&options.to);
-        }
-        match options.action.as_str() {
-            "sendfile" => {
-                crate::visual::search_and_send_file(&visual, &options.to, &options.content)
-            }
-            "sendpic" => {
-                crate::visual::search_and_send_picture(&visual, &options.to, &options.content)
-            }
-            _ => crate::visual::search_and_send_text(&visual, &options.to, &options.content),
-        }
+        crate::send::run_visual(
+            kind,
+            &options.to,
+            &options.content,
+            options.dry_run,
+            lock_mouse,
+        )
     }));
 
     match outcome {
@@ -389,7 +366,7 @@ fn run_visual(options: &Options) -> i32 {
         Err(payload) => {
             let message = format!(
                 "Skill CLI 执行异常: {}",
-                panic_payload_message(payload.as_ref())
+                crate::util::panic_message(payload.as_ref())
             );
             output(options, false, "CLI_EXCEPTION", &message);
             1
@@ -547,7 +524,7 @@ pub fn run(args: &[String]) -> i32 {
         Err(payload) => {
             let message = format!(
                 "Skill CLI 执行异常: {}",
-                panic_payload_message(payload.as_ref())
+                crate::util::panic_message(payload.as_ref())
             );
             output(&options, false, "CLI_EXCEPTION", &message);
             1
@@ -736,15 +713,5 @@ mod tests {
         let plain = dumps_result_object(true, "OK", "ok", "a", "sendtext", &[], None);
         assert!(!plain.contains("candidates"));
         assert!(!plain.contains("resolved_by"));
-    }
-
-    #[test]
-    fn panic_payload_message_reads_supported_payloads() {
-        let payload: Box<dyn std::any::Any + Send> = Box::new("boom");
-        assert_eq!(panic_payload_message(payload.as_ref()), "boom");
-        let payload: Box<dyn std::any::Any + Send> = Box::new(String::from("坏了"));
-        assert_eq!(panic_payload_message(payload.as_ref()), "坏了");
-        let payload: Box<dyn std::any::Any + Send> = Box::new(42u8);
-        assert_eq!(panic_payload_message(payload.as_ref()), "未知错误");
     }
 }

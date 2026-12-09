@@ -21,7 +21,7 @@ mod http_client;
 mod http_server;
 mod image;
 mod json;
-mod keys;
+mod input;
 mod llm;
 mod md5;
 mod mcp;
@@ -29,6 +29,7 @@ mod monitor;
 mod ocr;
 mod pb;
 mod queue;
+mod send;
 mod uia;
 mod uia_gen;
 mod util;
@@ -64,8 +65,6 @@ fn usage() {
     println!("  wechat-automation bundle");
     println!("  wechat-automation keys --json");
     println!("  wechat-automation init --port 8808");
-    println!("  wechat-automation mcp");
-    println!("  wechat-automation keys --json");
 }
 
 fn main() {
