@@ -69,7 +69,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `-Port 9000` | 首次生成 `config.json` 时使用的端口（默认 8808） |
 | `-Bundle` | 生成微信 OCR 离线包（OCR 不再依赖本机安装的微信） |
 | `-Global` | 全局安装：复制 exe 与配置到 `%LOCALAPPDATA%\wechat-automation`，并加入用户 PATH |
-| `-NoSkill` | 不把 `SKILL.md` 复制到 `%USERPROFILE%\.agents\skills\wechat-automation` |
+| `-NoSkill` | 不把 `skills\wechat-automation` 装到 `%USERPROFILE%\.agents\skills\wechat-automation` |
 
 `install.ps1 -Global` 之后的全局布局：
 
@@ -78,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | 可执行文件 | `%LOCALAPPDATA%\wechat-automation\wechat-automation.exe`（新开终端后可直接用 `wechat-automation`） |
 | 配置 | `%LOCALAPPDATA%\wechat-automation\config.json`（程序优先读 exe 同目录的配置） |
 | OCR 离线包 | `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle\`（由 `bundle` 或 `-Bundle` 生成） |
-| 技能 | `%USERPROFILE%\.agents\skills\wechat-automation\SKILL.md` |
+| 技能 | `%USERPROFILE%\.agents\skills\wechat-automation\`（整目录：`SKILL.md` + `scripts\`） |
 | 技能脚本 | `%USERPROFILE%\.agents\skills\wechat-automation\scripts\wechat.ps1`（`-NoSkill` 时跳过） |
 
 全局安装后，可以在任意目录直接运行：
@@ -90,15 +90,20 @@ wechat-automation.exe send --to "文件传输助手" --content "安装完成" --
 
 ### 作为技能安装（npx skills）
 
-仓库根目录就是 `SKILL.md`，[skills](https://github.com/vercel-labs/skills) CLI 能直接识别，装技能不用先构建：
+技能在 `skills/wechat-automation/` 里（`SKILL.md` + 一行式脚本），[skills](https://github.com/vercel-labs/skills) CLI 会把它识别为**一个**安装单元，装技能不用先构建、也不会把整个 Rust 仓库塞进技能目录：
 
 ```bat
 :: 先看看仓库里有哪些技能
 npx skills add liuhuapiaoyuan/wechat-automation --list
 
-:: 全局安装（复制到 ~/.agents/skills 并链接到各个 agent 目录）
+:: 全局安装（复制到 ~/.agents/skills/wechat-automation，并链接到各 agent 目录）
 npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
+
+:: 或者在本项目里装（从技能目录装，避免仓库里 .tmp\ 等参考目录的旧 SKILL.md 参与扫描）
+npx skills add .\skills\wechat-automation -y
 ```
+
+装好的目录里只有 `SKILL.md` 与 `scripts/wechat.ps1`（技能目录即安装边界），本地路径安装同理：`npx skills add . -y`。
 
 技能里描述的是 `wechat-automation` 的用法；真正发送仍需要本机有可执行文件（`install.ps1 -Global`，或把 `target\release\wechat-automation.exe` 放进 `PATH`）和已登录的微信。
 
@@ -107,10 +112,10 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
 宿主支持 MCP 时，把 `wechat-automation.exe mcp` 注册为 stdio 服务器即可直接调用 9 个 `wechat_*` 工具（读未读、读记录、搜索联系人、发文本/图片/文件）。没有 MCP 时用仓库自带的脚本，输出 JSON、退出码 0/1：
 
 ```powershell
-.\scripts\wechat.ps1 status                    # 看窗口 / UIA / 视觉 / 本地库状态
-.\scripts\wechat.ps1 unread -Limit 10          # 谁找我（不标记已读）
-.\scripts\wechat.ps1 read "张三" -Limit 30     # 最近 30 条
-.\scripts\wechat.ps1 send "张三" "收到" -DryRun # 只核验对象，不发送
+.\skills\wechat-automation\scripts\wechat.ps1 status                    # 看窗口 / UIA / 视觉 / 本地库状态
+.\skills\wechat-automation\scripts\wechat.ps1 unread -Limit 10          # 谁找我（不标记已读）
+.\skills\wechat-automation\scripts\wechat.ps1 read "张三" -Limit 30     # 最近 30 条
+.\skills\wechat-automation\scripts\wechat.ps1 send "张三" "收到" -DryRun # 只核验对象，不发送
 ```
 
 脚本自动在「仓库 `target\release` → `%LOCALAPPDATA%\wechat-automation` → `PATH`」里挑选带 `mcp` 子命令的 exe，旧版可执行文件会被跳过。
@@ -479,8 +484,12 @@ wechat-automation/
 ├─ Cargo.lock
 ├─ config.json.example     # 配置模板
 ├─ run.bat                 # 一条命令：构建 + 启动
-├─ install.ps1             # 安装：构建 + 生成配置 +（-Bundle 生成 OCR 离线包）+（-Global 全局安装）+ 复制 SKILL.md 到技能目录
-├─ SKILL.md                # Agent 技能说明（给 AI 助手看的用法）
+├─ install.ps1             # 安装：构建 + 生成配置 +（-Bundle 生成 OCR 离线包）+（-Global 全局安装）+ 装技能目录
+├─ skills/
+│  └─ wechat-automation/   # 技能目录（npx skills add 的安装单元）
+│     ├─ SKILL.md          # Agent 技能说明（给 AI 助手看的用法）
+│     └─ scripts/
+│        └─ wechat.ps1     # 一行式脚本：status / unread / read / send
 ├─ README.md
 ├─ docs/
 │  └─ PORTING.md           # Python -> Rust 移植对照

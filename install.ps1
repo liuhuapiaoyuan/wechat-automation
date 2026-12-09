@@ -14,7 +14,7 @@
 # 步骤：检查 cargo → cargo build --release --offline → 缺少配置时执行 init
 #       →（-Bundle）生成微信 OCR 离线包 →（-Global）复制 exe/config 到
 #       %LOCALAPPDATA%\wechat-automation 并加入用户 PATH
-#       → 把 SKILL.md 安装到 %USERPROFILE%\.agents\skills\wechat-automation
+#       → 把 skills\wechat-automation 装到 %USERPROFILE%\.agents\skills\wechat-automation
 
 [CmdletBinding()]
 param(
@@ -67,14 +67,14 @@ $ErrorActionPreference = "Stop"
 #@msg StepSkill=安装 Agent 技能
 #@msg SkillDone=技能已安装：
 #@msg SkillSkipped=已按 -NoSkill 跳过技能安装。
-#@msg SkillSourceMissing=未找到 SKILL.md，跳过技能安装。
+#@msg SkillSourceMissing=未找到 skills\wechat-automation\SKILL.md，跳过技能安装。
 #@msg StepDone=安装完成
 #@msg SummaryIntro=接下来：
 #@msg SummaryStart=启动服务（构建并启动，Ctrl+C 停止）：
 #@msg SummaryApi=API 地址：
 #@msg SummaryToken=token 在 config.json 中，服务首次启动时也会打印到控制台。
 #@msg SummaryTest=发送测试消息（发给“文件传输助手”）：
-#@msg SummaryTip=更多用法见 SKILL.md 与 README.md。
+#@msg SummaryTip=更多用法见 skills\wechat-automation\SKILL.md 与 README.md。
 #@msg SummaryGlobal=全局命令（已在用户 PATH，新开终端后生效）：
 #@msg SummaryGlobalCmd=wechat-automation.exe send --to "文件传输助手" --content "安装完成" --json
 #@msg TestCommand=send --to "文件传输助手" --content "安装完成" --json
@@ -354,27 +354,22 @@ if ($NoSkill) {
     Write-Warn (Get-Text "SkillSkipped")
 }
 else {
-    $SkillSource = Join-Path $Root "SKILL.md"
-    if (-not (Test-Path -LiteralPath $SkillSource)) {
+    $SkillSource = Join-Path $Root "skills\wechat-automation"
+    $SkillSourceManifest = Join-Path $SkillSource "SKILL.md"
+    if (-not (Test-Path -LiteralPath $SkillSourceManifest)) {
         Write-Warn (Get-Text "SkillSourceMissing")
     }
     else {
         $UserProfile = $env:USERPROFILE
         if (-not $UserProfile) { $UserProfile = [Environment]::GetFolderPath("UserProfile") }
         $SkillDir = Join-Path $UserProfile ".agents\skills\wechat-automation"
-        $SkillTarget = Join-Path $SkillDir "SKILL.md"
         New-Item -ItemType Directory -Path $SkillDir -Force | Out-Null
-        Copy-Item -LiteralPath $SkillSource -Destination $SkillTarget -Force
-        # 随 SKILL 一起装一行式 MCP 调用脚本，让没有 MCP 的宿主也能用
-        $ScriptsSource = Join-Path $Root "scripts"
-        if (Test-Path -LiteralPath $ScriptsSource) {
-            $ScriptsTarget = Join-Path $SkillDir "scripts"
-            New-Item -ItemType Directory -Path $ScriptsTarget -Force | Out-Null
-            Get-ChildItem -LiteralPath $ScriptsSource -File | ForEach-Object {
-                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $ScriptsTarget $_.Name) -Force
-            }
+        # 整个技能目录一起装：SKILL.md + scripts\wechat.ps1
+        # （skills CLI 与各 Agent 都按目录装载，只拷 SKILL.md 会丢掉一行式脚本）
+        Get-ChildItem -LiteralPath $SkillSource -Force | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $SkillDir -Recurse -Force
         }
-        Write-Ok ((Get-Text "SkillDone") + " " + $SkillTarget)
+        Write-Ok ((Get-Text "SkillDone") + " " + (Join-Path $SkillDir "SKILL.md"))
     }
 }
 

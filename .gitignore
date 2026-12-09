@@ -25,3 +25,8 @@ desktop.ini
 
 # DSH 会话诊断输出
 .dsh-chapters/
+
+# npx skills 在项目内安装时生成
+skills-lock.json
+.agents/skills/
+.claude/skills/

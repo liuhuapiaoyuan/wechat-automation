@@ -210,10 +210,16 @@ MCP：`wechat_send_file { to, path }`。只接受**绝对路径**；路径不存
 ```powershell
 cd <仓库>
 cargo build --release
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Global    # 复制 exe/配置到 %LOCALAPPDATA%，加入 PATH，并安装本 SKILL.md
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Global    # 复制 exe/配置到 %LOCALAPPDATA%，加入 PATH，并把 skills\wechat-automation 装进 ~\.agents\skills
 ```
 
-`install.ps1` 参数：`-SkipBuild`、`-Port 9000`、`-NoSkill`、`-Bundle`（生成微信 OCR 离线包）、`-Global`（全局安装 + 安装脚本目录）。
+只想要技能本体（不构建、不装 exe）时，用 [skills](https://github.com/vercel-labs/skills) CLI 直接装本目录：
+
+```powershell
+npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy    # 全局；装好的目录里只有 SKILL.md + scripts\wechat.ps1
+```
+
+`install.ps1` 参数：`-SkipBuild`、`-Port 9000`、`-NoSkill`、`-Bundle`（生成微信 OCR 离线包）、`-Global`（全局安装 + 安装技能目录）。
 
 ### 5.2 注册为 MCP 服务器
 
@@ -235,6 +241,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Global    # 复制 exe/�
 ### 5.3 没有 MCP 时
 
 用 `scripts/wechat.ps1`（本仓库自带，随 `-Global` 安装到技能目录）。脚本会依次找：`-Exe` 参数 → 仓库 `target\release` → `%LOCALAPPDATA%\wechat-automation` → PATH，并验证该 exe 支持 `mcp` 子命令（旧版 exe 会被跳过）。
+
+脚本路径相对**技能目录**：仓库内是 `skills\wechat-automation\scripts\wechat.ps1`，装好后是 `%USERPROFILE%\.agents\skills\wechat-automation\scripts\wechat.ps1`。下面的 `.\scripts\...` 是在技能目录里执行的写法；在别的目录里用完整路径即可。
 
 ```powershell
 .\scripts\wechat.ps1 status
