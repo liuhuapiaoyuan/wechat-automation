@@ -33,6 +33,7 @@ impl Store {
         let sessions = session_db.query(
             "SELECT username, unread_count, last_timestamp \
              FROM SessionTable WHERE unread_count > 0 AND username NOT LIKE '@placeholder%' \
+             AND username NOT LIKE 'brand%session%' \
              ORDER BY last_timestamp DESC LIMIT ?",
             &[Value::Int(limit as i64)],
         )?;
@@ -115,7 +116,8 @@ impl Store {
         let total = session_db
             .query(
                 "SELECT COALESCE(SUM(unread_count), 0) FROM SessionTable \
-                 WHERE unread_count > 0 AND username NOT LIKE '@placeholder%'",
+                 WHERE unread_count > 0 AND username NOT LIKE '@placeholder%' \
+                 AND username NOT LIKE 'brand%session%'",
                 &[],
             )
             .ok()
@@ -129,7 +131,8 @@ impl Store {
         let count = session_db
             .query(
                 "SELECT COUNT(*) FROM SessionTable \
-                 WHERE unread_count > 0 AND username NOT LIKE '@placeholder%'",
+                 WHERE unread_count > 0 AND username NOT LIKE '@placeholder%' \
+                 AND username NOT LIKE 'brand%session%'",
                 &[],
             )
             .ok()

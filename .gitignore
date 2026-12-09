@@ -22,3 +22,6 @@ wechat-ocr-bundle/
 # 系统垃圾文件
 Thumbs.db
 desktop.ini
+
+# DSH 会话诊断输出
+.dsh-chapters/

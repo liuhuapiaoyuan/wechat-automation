@@ -48,14 +48,12 @@ fn usage() {
     println!("  serve     启动 HTTP API 服务（默认）");
     println!("  send      命令行发送消息（等价于 skill_cli.py），加 --visual 走视觉兜底");
     println!("  monitor   微信掉线监控（等价于 monitor.py）");
-    println!("  mcp       以 MCP 服务器形式运行（stdio JSON-RPC：发送消息 + 只读诊断）");
+    println!("  mcp       以 MCP 服务器运行（stdio JSON-RPC）：发送文本/图片/文件 + 只读拉取未读");
     println!("  doctor    只读诊断：打印 UI Automation 树，排查找不到微信控件的问题");
     println!("  ocr       视觉兜底：用微信内置 / Windows 系统 OCR 识别微信窗口/图片文字（调参与排障）");
     println!("  bundle    生成微信内置 OCR 离线包（内置所需微信文件，不再依赖本机微信）");
-    println!("  keys      从运行中的微信进程只读提取本地库密钥（写 db_keys.json）");
+    println!("  keys      从运行中的微信进程只读提取本地库密钥（写 db_keys.json，可加 --out / --json）");
     println!("  init      生成 config.json（随机 token），可加 --force / --port / --path");
-    println!("  mcp       MCP 服务器（stdio）：发送文本/图片/文件 + 只读拉取未读消息");
-    println!("  keys      只读提取本地库密钥（读消息用），可加 --out / --json");
     println!();
     println!("示例:");
     println!("  wechat-automation serve");

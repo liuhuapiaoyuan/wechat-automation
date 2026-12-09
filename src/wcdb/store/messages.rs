@@ -75,7 +75,8 @@ impl Store {
     }
 
     /// 找到某个会话的消息表；同一张表可能存在于多个分片（历史副本），
-    /// 按 `MAX(create_time)` 取最新的那个。
+    /// 按 `MAX(create_time)` 只取最新的那份——旧分片里同名的表是历史副本，
+    /// `local_id` 各自编号，混着查会把别的会话的旧消息当成本会话的消息。
     pub(super) fn find_chat_tables(&self, chat_id: &str) -> Result<Vec<(Db, String)>, StoreError> {
         let table = format!("Msg_{}", crate::md5::md5_hex(chat_id.as_bytes()));
         let mut hits: Vec<(i64, Db, String)> = Vec::new();
@@ -103,7 +104,8 @@ impl Store {
             hits.push((newest, db, table.clone()));
         }
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.0));
-        Ok(hits.into_iter().map(|(_, db, table)| (db, table)).collect())
+        // 只保留最新分片：旧副本里的 local_id 与现役表重叠但指向不同消息。
+        Ok(hits.into_iter().take(1).map(|(_, db, table)| (db, table)).collect())
     }
 }
 

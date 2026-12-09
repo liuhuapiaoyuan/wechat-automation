@@ -28,6 +28,7 @@ impl Store {
             "SELECT username, unread_count, summary, last_timestamp, last_msg_type, \
              last_msg_sender, last_sender_display_name FROM SessionTable \
              WHERE last_timestamp > 0 AND username NOT LIKE '@placeholder%' \
+             AND username NOT LIKE 'brand%session%' \
              ORDER BY last_timestamp DESC LIMIT ?",
             &[Value::Int(fetch as i64)],
         )?;

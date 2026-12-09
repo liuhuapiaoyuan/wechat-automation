@@ -78,6 +78,10 @@ const INPUT_BOTTOM_OFFSET: f64 = 40.0;
 /// 粘贴前点击输入框的位置：窗口宽度比例 + 距窗口底部像素（落在文本区内，避开工具栏）。
 const INPUT_CLICK_X: f64 = 0.55;
 const INPUT_CLICK_OFFSET: f64 = 120.0;
+/// 搜索框点击位置（OCR 认不出「搜索」占位符时的兜底）：
+/// 微信 4.x 搜索框在左侧聊天列表顶部，横向约 1/3 窗口宽，纵向贴顶。
+const SEARCH_BOX_CLICK_X: f64 = 0.325;
+const SEARCH_BOX_CLICK_Y: f64 = 0.05;
 /// OCR 复核输入框内容时允许的最小字符覆盖率。
 const INPUT_MATCH_RATIO: f64 = 0.5;
 const IMAGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
@@ -857,10 +861,15 @@ impl Visual {
     }
 
     /// 微信 4.x 的 Ctrl+F 不会打开搜索浮层；回落到「点击左上角搜索框」。
-    /// 返回 true 表示找到了搜索框并已点击。
+    ///
+    /// 优先按 OCR 找到「搜索」两个字后点它；不少微信版本/主题下这个灰色
+    /// 占位符根本识别不出来（实测 4.x 默认主题），这时按几何位置点击——
+    /// 搜索框固定在左侧聊天列表顶部，横向位于图标栏右侧约 1/3 窗口宽处。
+    /// 返回 false 表示窗口尺寸都拿不到，调用方必须中止，绝不能继续往
+    /// 未知焦点里粘贴文字。
     fn click_search_box(&self) -> bool {
         let found = self
-            .ocr_fraction(0.0, 0.03, 0.30, 0.07)
+            .ocr_fraction(0.0, 0.0, 0.60, 0.10)
             .ok()
             .and_then(|(frame, text)| {
                 text.lines
@@ -872,12 +881,20 @@ impl Visual {
                     })
             });
         if let Some((sx, sy)) = found {
-            log_info!(TARGET, "Ctrl+F 未打开搜索，回落到点击搜索框 ({}, {})", sx, sy);
+            log_info!(TARGET, "Ctrl+F 未打开搜索，回落到点击搜索框文字 ({}, {})", sx, sy);
             click_and_restore(sx, sy, 0.45);
             util::sleep(0.25);
             return true;
         }
-        false
+        let Ok(rect) = self.window_rect() else {
+            return false;
+        };
+        let sx = (rect.left as f64 + rect.width() as f64 * SEARCH_BOX_CLICK_X).round() as i32;
+        let sy = (rect.top as f64 + rect.height() as f64 * SEARCH_BOX_CLICK_Y).round() as i32;
+        log_info!(TARGET, "搜索框文字未识别，按几何位置点击 ({}, {})", sx, sy);
+        click_and_restore(sx, sy, 0.45);
+        util::sleep(0.25);
+        true
     }
 
     fn search_contact_step(&self, name: &str) -> Result<(String, String), StepError> {
@@ -890,7 +907,12 @@ impl Visual {
         keys::send_keys_default("{Ctrl}f")
             .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
         util::sleep(0.4);
-        self.click_search_box();
+        if !self.click_search_box() {
+            return Err(StepError::new(
+                "SEARCH_BOX_NOT_FOUND",
+                "没找到微信搜索框（窗口尺寸获取失败），已中止，避免把联系人名输入到其他位置。",
+            ));
+        }
         keys::send_keys_default("{Ctrl}a{Back}")
             .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
         util::sleep(0.15);

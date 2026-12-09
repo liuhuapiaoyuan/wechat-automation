@@ -365,6 +365,15 @@ else {
         $SkillTarget = Join-Path $SkillDir "SKILL.md"
         New-Item -ItemType Directory -Path $SkillDir -Force | Out-Null
         Copy-Item -LiteralPath $SkillSource -Destination $SkillTarget -Force
+        # 随 SKILL 一起装一行式 MCP 调用脚本，让没有 MCP 的宿主也能用
+        $ScriptsSource = Join-Path $Root "scripts"
+        if (Test-Path -LiteralPath $ScriptsSource) {
+            $ScriptsTarget = Join-Path $SkillDir "scripts"
+            New-Item -ItemType Directory -Path $ScriptsTarget -Force | Out-Null
+            Get-ChildItem -LiteralPath $ScriptsSource -File | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $ScriptsTarget $_.Name) -Force
+            }
+        }
         Write-Ok ((Get-Text "SkillDone") + " " + $SkillTarget)
     }
 }

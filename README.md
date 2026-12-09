@@ -79,6 +79,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | 配置 | `%LOCALAPPDATA%\wechat-automation\config.json`（程序优先读 exe 同目录的配置） |
 | OCR 离线包 | `%LOCALAPPDATA%\wechat-automation\wechat-ocr-bundle\`（由 `bundle` 或 `-Bundle` 生成） |
 | 技能 | `%USERPROFILE%\.agents\skills\wechat-automation\SKILL.md` |
+| 技能脚本 | `%USERPROFILE%\.agents\skills\wechat-automation\scripts\wechat.ps1`（`-NoSkill` 时跳过） |
 
 全局安装后，可以在任意目录直接运行：
 
@@ -100,6 +101,19 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
 ```
 
 技能里描述的是 `wechat-automation` 的用法；真正发送仍需要本机有可执行文件（`install.ps1 -Global`，或把 `target\release\wechat-automation.exe` 放进 `PATH`）和已登录的微信。
+
+### Agent 快速用法（MCP 工具 / 一行式脚本）
+
+宿主支持 MCP 时，把 `wechat-automation.exe mcp` 注册为 stdio 服务器即可直接调用 9 个 `wechat_*` 工具（读未读、读记录、搜索联系人、发文本/图片/文件）。没有 MCP 时用仓库自带的脚本，输出 JSON、退出码 0/1：
+
+```powershell
+.\scripts\wechat.ps1 status                    # 看窗口 / UIA / 视觉 / 本地库状态
+.\scripts\wechat.ps1 unread -Limit 10          # 谁找我（不标记已读）
+.\scripts\wechat.ps1 read "张三" -Limit 30     # 最近 30 条
+.\scripts\wechat.ps1 send "张三" "收到" -DryRun # 只核验对象，不发送
+```
+
+脚本自动在「仓库 `target\release` → `%LOCALAPPDATA%\wechat-automation` → `PATH`」里挑选带 `mcp` 子命令的 exe，旧版可执行文件会被跳过。
 
 GitHub 仓库：<https://github.com/liuhuapiaoyuan/wechat-automation>
 
