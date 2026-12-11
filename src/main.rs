@@ -57,6 +57,7 @@ fn usage() {
     println!("  bundle    生成微信内置 OCR 离线包（内置所需微信文件，不再依赖本机微信）");
     println!("  keys      从运行中的微信进程只读提取本地库密钥（写 db_keys.json，可加 --out / --json）");
     println!("  init      生成 config.json（随机 token），可加 --force / --port / --path");
+    println!("  version   打印版本号（升级后确认是否装到新版）");
     println!();
     println!("示例:");
     println!("  wechat-automation serve");
@@ -96,6 +97,11 @@ fn main() {
         "screenshot" => shot::run_cli(&rest),
         "bundle" => bundle::run(&rest),
         "keys" => wcdb::memsniff::run_cli(&rest),
+        "version" | "-V" | "--version" => {
+            // 版本号来自 Cargo.toml：升级后先跑这条确认客户装的是不是新版。
+            println!("wechat-automation {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
         "-h" | "--help" | "help" => {
             usage();
             0
@@ -103,7 +109,7 @@ fn main() {
         other if other.starts_with('-') => cli::run(&args),
         other => {
             eprintln!("未知子命令: {}", other);
-            eprintln!("可用子命令: serve | send | monitor | doctor | ocr | screenshot | bundle | init | mcp | keys");
+            eprintln!("可用子命令: serve | send | monitor | doctor | ocr | screenshot | bundle | init | mcp | keys | version");
             2
         }
     };

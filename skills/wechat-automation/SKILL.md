@@ -19,6 +19,7 @@ description: 通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
 | 发文件 | `wechat_send_file` / `sendfile <名字> <绝对路径>` | 只接受绝对路径 |
 | 找不到会话 / 定位不准 | `wechat_screenshot` / `screenshot` | 截图交给宿主的多模态模型看，再带 `point:{x,y}` 重发；见 3.5 |
 | 健康检查 / 排障 | `wechat_status` / `scripts/wechat.ps1 status` | 看 UIA、视觉、本地库三块状态 |
+| 确认版本 / 升级 | `scripts/wechat.ps1 version`（或 exe `version`） | 打印版本号；升级方式见 README「升级 / 确认版本」 |
 | 批量群发 | HTTP `POST /`（`to` 数组） | 由 `message_interval` 限速，比循环 CLI 稳 |
 
 三条入口怎么选：

@@ -116,6 +116,24 @@ npx skills add .\skills\wechat-automation -y
 
 技能里描述的是 `wechat-automation` 的用法；真正发送仍需要本机登录的微信客户端（读本地库、发送动作都发生在本机真实客户端上）。
 
+### 升级 / 确认版本
+
+`wechat-automation version`（或 `--version`、脚本 `wechat.ps1 version`）打印当前版本，升级前后各跑一次即可确认：
+
+```powershell
+wechat-automation version        # wechat-automation 0.1.2
+```
+
+按当初的安装方式升级（三选一）：
+
+| 当初怎么装的 | 升级办法 |
+| --- | --- |
+| `npx skills add …` | `npx skills update wechat-automation -g -y`；或重跑 `npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy`。MCP 客户端要重启（重新加载 server 进程）才会用上新 exe |
+| 只下载了 Release 的 exe | 覆盖同一个文件即可：`Invoke-WebRequest https://github.com/liuhuapiaoyuan/wechat-automation/releases/latest/download/wechat-automation-windows-x64.exe -OutFile "$env:LOCALAPPDATA\wechat-automation\wechat-automation.exe"`（技能目录用户改 `~/.agents/skills/wechat-automation/bin/` 下的同名文件） |
+| 克隆了仓库 | `git pull` 后 `.\install.ps1`；没装 Rust 就 `.\install.ps1 -SkipBuild`，直接用仓库内置的预编译 exe |
+
+> 0.1.2 之前没有 `version` 子命令：先用 `Get-Item wechat-automation.exe | Select LastWriteTime` 粗看新旧，升级后再用 `version` 确认。
+
 ### Agent 快速用法（MCP 工具 / 一行式脚本）
 
 宿主支持 MCP 时，把 `wechat-automation.exe mcp` 注册为 stdio 服务器即可直接调用 10 个 `wechat_*` 工具（读未读、读记录、搜索联系人、发文本/图片/文件、窗口截图）。没有 MCP 时用仓库自带的脚本，输出 JSON、退出码 0/1：

@@ -24,6 +24,7 @@
     screenshot [search]   [-Json '{"region":{...}}']
                                             wechat_screenshot（只截图，识图交给宿主）
     keys [-Out path]                        wechat_extract_keys
+    version                                 print exe version (0.1.2+)
     raw <toolName> [-Json '{"k":v}']        any tool, raw arguments
 
 .EXAMPLE
@@ -159,8 +160,14 @@ function New-ToolArguments {
                      $parsed = @{}
                      if ($Json) { $parsed = $Json | ConvertFrom-Json -AsHashtable }
                      return @{ tool = $Target; args = $parsed } }
-        default    { throw "unknown command '$Command' (status unread sessions read contacts send sendfile sendimage screenshot keys raw)" }
+        default    { throw "unknown command '$Command' (status unread sessions read contacts send sendfile sendimage screenshot keys version raw)" }
     }
+}
+
+if ($Command.ToLowerInvariant() -eq 'version') {
+    $exePath = Resolve-WechatExe -Hint $Exe
+    & $exePath version
+    exit $LASTEXITCODE
 }
 
 $spec = New-ToolArguments
