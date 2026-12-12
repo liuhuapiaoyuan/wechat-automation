@@ -10,6 +10,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Guard skill layout
+        shell: pwsh
+        run: |
+          # 仓库里只允许一个 SKILL.md。多出来的（尤其是根目录的）会让 skills CLI
+          # 把整个仓库当成一个技能安装，客户会连同源码和临时文件一起装走。
+          $found = @(git ls-files -- '*SKILL.md')
+          if ($found.Count -ne 1 -or $found[0] -ne 'skills/wechat-automation/SKILL.md') {
+            Write-Error ("SKILL.md 位置不对：期望只有 skills/wechat-automation/SKILL.md，实际：" + ($found -join ', '))
+            exit 1
+          }
+
       - name: Build
         run: cargo build --release --offline --locked
       - name: Test

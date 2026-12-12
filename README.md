@@ -108,6 +108,8 @@ npx skills add .\skills\wechat-automation -y
 
 装好的目录里是 `SKILL.md`、`scripts/wechat.ps1` 和 `bin/wechat-automation.exe`（技能目录即安装边界，整个目录约 1.8 MB）。脚本会**优先**用 `bin\` 里的预编译 exe，所以装完就能直接跑：
 
+> ⚠️ 本地安装**一定要指定 `skills\wechat-automation`**（或直接从 GitHub 装）。不要在仓库根目录执行 `npx skills add .`：根目录会扫描到 `.tmp\` 等未跟踪的临时目录，里面的旧 `SKILL.md` 会把整个仓库（含源码、探针脚本、截图）当成“技能”装走，实测能装出 1 GB 以上。
+
 ```powershell
 ~\.agents\skills\wechat-automation\scripts\wechat.ps1 status
 ```
