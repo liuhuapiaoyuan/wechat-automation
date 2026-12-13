@@ -14,6 +14,7 @@
     sessions [query]      [-UnreadOnly] [-GroupsOnly]
                                             wechat_list_sessions
     read <chat>           [-Offset N]       wechat_get_messages
+    attach <chat>         [-Id N] [-OutDir D]  wechat_get_attachment（图片解密 .dat 后落盘，视频/文件给真实路径）
     contacts <query>                        wechat_search_contacts
     send <to> <content>   [-DryRun] [-Mode auto|uia|visual] [-Point x,y]
                                             wechat_send_text
@@ -45,6 +46,8 @@ param(
     [string]$Json,
     [int]$Limit = 0,
     [int]$Offset = 0,
+    [int]$Id = 0,
+    [string]$OutDir,
     [int]$MaxMessages = 20,
     [switch]$UnreadOnly,
     [switch]$GroupsOnly,
@@ -124,6 +127,11 @@ function New-ToolArguments {
         'read'     { if (-not $Target) { throw 'read needs <chat> (wxid / group id / remark / nickname)' }
                      $n = if ($Limit -gt 0) { [Math]::Min($Limit, 300) } else { 50 }
                      return @{ tool = 'wechat_get_messages'; args = @{ chat = $Target; limit = $n; offset = $Offset } } }
+        'attach'   { if (-not $Target) { throw 'attach needs <chat> (wxid / group id / remark / nickname)' }
+                     $a.chat = $Target
+                     if ($Id -gt 0) { $a.local_id = $Id }
+                     if ($OutDir) { $a.out_dir = $OutDir }
+                     return @{ tool = 'wechat_get_attachment'; args = $a } }
         'contacts' { if (-not $Target) { throw 'contacts needs <query>' }
                      $n = if ($Limit -gt 0) { [Math]::Min($Limit, 200) } else { 20 }
                      return @{ tool = 'wechat_search_contacts'; args = @{ query = $Target; limit = $n } } }
@@ -160,7 +168,7 @@ function New-ToolArguments {
                      $parsed = @{}
                      if ($Json) { $parsed = $Json | ConvertFrom-Json -AsHashtable }
                      return @{ tool = $Target; args = $parsed } }
-        default    { throw "unknown command '$Command' (status unread sessions read contacts send sendfile sendimage screenshot keys version raw)" }
+        default    { throw "unknown command '$Command' (status unread sessions read attach contacts send sendfile sendimage screenshot keys version raw)" }
     }
 }
 

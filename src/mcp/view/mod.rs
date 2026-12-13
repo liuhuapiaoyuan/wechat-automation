@@ -3,6 +3,7 @@
 //! 这一层只做"形状 + 文案"：不打开数据库、不做查询、不产生副作用，
 //! 因此可以单独构造数据来测字段。
 
+pub mod attach;
 pub mod message;
 
 use crate::json::Json;

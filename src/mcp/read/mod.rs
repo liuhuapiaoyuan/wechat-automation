@@ -4,7 +4,10 @@
 //! 因此可以高频调用，也不会干扰正在发送消息的 UI 自动化线程。
 
 mod args;
+mod attach;
 mod db;
+
+pub use attach::tool_get_attachment;
 
 use crate::json::Json;
 use crate::mcp::outcome::ToolOutcome;

@@ -417,6 +417,49 @@ pub fn list() -> Json {
             annotations("读取会话历史", true, false, true),
         ),
         tool(
+            "wechat_get_attachment",
+            "只读：把一条消息里的图片/文件/视频落到本地并返回路径。图片会解 .dat 加密（V1 固定密钥 / V2 用 kvcomm 的 code + wxid 派生，不需要微信在运行）；原图是 wxgf 容器时用 ffmpeg 转成 JPEG，本机只缓存了一部分时 file 改用微信渲染缓存里的预览图、那一截放 partial；文件与视频直接给 msg/file、msg/video 下的真实路径。",
+            Json::obj(vec![
+                ("type", Json::str_of("object")),
+                (
+                    "properties",
+                    Json::obj(vec![
+                        (
+                            "chat",
+                            Json::obj(vec![
+                                ("type", Json::str_of("string")),
+                                ("description", Json::str_of("wxid / 群 id（xxx@chatroom）/ 备注名")),
+                            ]),
+                        ),
+                        (
+                            "local_id",
+                            Json::obj(vec![
+                                ("type", Json::str_of("integer")),
+                                ("minimum", Json::Int(1)),
+                                (
+                                    "description",
+                                    Json::str_of("消息 local_id；省略时取该会话最新的图片/文件/视频消息"),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "out_dir",
+                            Json::obj(vec![
+                                ("type", Json::str_of("string")),
+                                (
+                                    "description",
+                                    Json::str_of("解码后图片的输出目录；默认 %LOCALAPPDATA%\\wechat-automation\\attachments\\<会话哈希前 8 位>"),
+                                ),
+                            ]),
+                        ),
+                    ]),
+                ),
+                ("required", Json::Arr(vec![Json::str_of("chat")])),
+                ("additionalProperties", Json::Bool(false)),
+            ]),
+            annotations("读取聊天附件", true, false, true),
+        ),
+        tool(
             "wechat_search_contacts",
             "只读：在本地联系人库里按备注/昵称/alias 搜索，返回 chat_id 与显示名，可配合发送或读消息。",
             Json::obj(vec![
@@ -505,6 +548,7 @@ const ROUTES: &[(&str, Handler)] = &[
     ("wechat_list_sessions", read::tool_list_sessions),
     ("wechat_get_unread", read::tool_get_unread),
     ("wechat_get_messages", read::tool_get_messages),
+    ("wechat_get_attachment", read::tool_get_attachment),
     ("wechat_search_contacts", read::tool_search_contacts),
     ("wechat_extract_keys", read::tool_extract_keys),
 ];

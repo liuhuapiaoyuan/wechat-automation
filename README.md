@@ -337,7 +337,7 @@ wechat-automation.exe bundle --json            :: JSON 输出
 
 可选环境变量：`WECHAT_DB_KEYS` 指定密钥文件（默认 `%LOCALAPPDATA%\wechat-automation\db_keys.json`），`WECHAT_CONFIG` 指定 `config.json`。
 
-### 工具列表（10 个，实测通过）
+### 工具列表（11 个，实测通过）
 
 | 工具 | 作用 |
 | --- | --- |
@@ -349,6 +349,7 @@ wechat-automation.exe bundle --json            :: JSON 输出
 | `wechat_list_sessions` | 会话列表，可按未读/群聊/关键字过滤 |
 | `wechat_get_unread` | **有哪些未读**：按最近活跃排序返回有未读的会话 + 最近未读正文 |
 | `wechat_get_messages` | 指定会话的历史消息（`limit`/`offset`） |
+| `wechat_get_attachment` | 取消息里的图片/文件/视频：图片解密 `.dat`（V1/V2）后落盘给本地路径（含缩略图），视频/文件直接给磁盘上的真实路径；`out_dir` 可指定输出目录 |
 | `wechat_search_contacts` | 按名字/备注/别名搜联系人 |
 | `wechat_extract_keys` | 只读提取本地库密钥（返回数量与 pid，**不返回密钥**） |
 

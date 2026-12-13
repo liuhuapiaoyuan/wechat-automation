@@ -15,7 +15,7 @@
 | 读未读 | **不走 UIA/OCR，直接只读解密微信本地库**（SQLCipher 4 → 明文副本 → `winsqlite3.dll` 查询） |
 | 为什么不用 UI 读 | 4.2 UIA 树常为空；点开会话**会清掉未读**（有副作用）；OCR 慢且无法拿到发送者/时间/附件 |
 | 零依赖怎么办 | PBKDF2/AES/HMAC 用系统 **bcrypt.dll（CNG）**；SQL 用系统 **winsqlite3.dll（SQLite 3.43.2，已验证导出齐全）**；唯一缺口是 **zstd**（见 §7.6 决策点） |
-| 工具面 | 10 个已实现（5 读、3 发、1 截图、1 密钥提取）；路线图再补搜索 / 附件 / 批量 |
+| 工具面 | 11 个已实现（6 读、3 发、1 截图、1 密钥提取）；路线图再补消息搜索 / 批量发送 |
 | 关键风险 | 密钥扫描算法依赖微信版本；1.6 GB 库需要增量缓存；zstd 需要引入纯 Rust 解码器 |
 
 ---
@@ -189,7 +189,7 @@ stdio 细节（必须是这些，否则客户端不认）：
 
 | 工具 | readOnlyHint | destructiveHint | idempotentHint | openWorldHint |
 | --- | --- | --- | --- | --- |
-| `wechat_status` / `wechat_list_sessions` / `wechat_get_unread` / `wechat_get_messages` / `wechat_search_contacts` / `wechat_screenshot` | true | false | true | false |
+| `wechat_status` / `wechat_list_sessions` / `wechat_get_unread` / `wechat_get_messages` / `wechat_search_contacts` / `wechat_get_attachment` / `wechat_screenshot` | true | false | true | false |
 | `wechat_send_text` / `wechat_send_image` / `wechat_send_file` | false | **true** | false | true |
 | `wechat_extract_keys` | false | false | true | false |
 
@@ -202,7 +202,7 @@ stdio 细节（必须是这些，否则客户端不认）：
 > 实测环境：微信 4.x 把界面画在 `MMUIRenderSubWindowHW`，UIA 只有 2-3 个壳节点（`wechat_status` 的 `uia_usable=false`），`mode:"auto"` 因此直接走视觉发送（约 8s）；微信 3.x 走 UIA（2-3s）。
 > 读工具首次调用若无密钥会在同进程自动提取一次（约 4s，26/26 库），不需要先手动跑 `keys`。
 >
-> 首版已实现 **10 个工具**（下表 1-10，均为实测通过的真实签名）；11-13 是路线图，未实现前调用会返回 `UNKNOWN_TOOL`。
+> 已实现 **11 个工具**（下表 1-11，均为实测通过的真实签名）；12-13 是路线图，未实现前调用会返回 `UNKNOWN_TOOL`。
 
 | # | 工具 | 入参（要点） | 返回（要点） |
 | --- | --- | --- | --- |
@@ -216,8 +216,8 @@ stdio 细节（必须是这些，否则客户端不认）：
 | 8 | `wechat_search_contacts` | `query?`、`limit?`(默认20，最多200) | `{count,contacts:[{chat_id,display_name,nick_name,remark,alias,is_group}]}` |
 | 9 | `wechat_extract_keys` | `out_path?` | `{ok,code,message,matched,total,pids,elapsed_ms,keys_file}`，**永不返回密钥内容** |
 | 10 | `wechat_screenshot` | `search?`（先搜索再截图）、`region?{x,y,width,height}`（窗口内像素） | `{ok,path,width,height,window:{left,top,width,height},region,elapsed_ms}`，**只截图不识别、不外发**；失败 `SCREENSHOT_FAILED` |
-| 11 | `wechat_search_messages`（路线图） | `query`、`chat?`、`limit?`、`after_ts?` | 跨会话搜正文 |
-| 12 | `wechat_get_attachment`（路线图） | `chat`、`message_id?`/`local_id?` | 图片/文件/语音落盘路径（`.dat` 解码 V1/V2） |
+| 11 | `wechat_get_attachment` | `chat`、`local_id?`（不传则取该会话最近一条带本地文件的附件）、`out_dir?` | `{chat_id,chat,local_id,type,title,sender,create_time,timestamp,scheme,file,thumbnail,files[]{role,path,format,bytes},source,note}`：图片解 `.dat`（V1 固定密钥 / V2 离线派生 AES+XOR）后落盘；wxgf 原图用 ffmpeg 转 JPEG（`WECHAT_FFMPEG` 可覆盖），本机只缓存了一部分时 `file` 改用微信 `cache\...\Bubble` 里的预览图、那一截放 `partial`；视频/文件给磁盘真实路径；`files[].role` 为 `file` / `thumbnail` / `preview` / `partial` / `original` |
+| 12 | `wechat_search_messages`（路线图） | `query`、`chat?`、`limit?`、`after_ts?` | 跨会话搜正文 |
 | 13 | `wechat_send_batch`（路线图） | `messages:[{to,kind,content}]`、`interval_ms?` | 逐条结果（顺序执行） |
 
 ### 5.2 消息对象
@@ -241,7 +241,17 @@ stdio 细节（必须是这些，否则客户端不认）：
 }
 ```
 
-### 5.3 `wechat_pull_unread` 语义（关键）
+### 5.3 附件取用（`wechat_get_attachment`）
+
+微信 4.x 的图片加密存放在 `msg\attach\<md5(chat_id)>\<YYYY-MM>\Img\<stem>.dat`，`<stem>` 是消息 `packed_info_data` 里的 32 位十六进制串（**不是** XML 里的 `md5`/`aeskey`，那两个和磁盘文件名对不上）；视频与文件在 `msg\video`、`msg\file` 下是明文。
+
+- **解密格式**：15 字节头 `07 08 56 <ver> 08 07` + `aes_size`(u32le) + `xor_size`(u32le) + 1 字节；V1 用固定密钥 `cfcd208495d565ef`、XOR `0x88`；V2 的 AES key = `md5(code + wxid)` 的前 16 个 ASCII 字符，XOR key = `code & 0xFF`。`code` 从 `%APPDATA%\Tencent\xwechat` 下 `key_<code>_*` 文件名读出（可用 `WECHAT_IMAGE_CODE` 覆盖），成功后缓存到 `%LOCALAPPDATA%\wechat-automation\attach_keys.json` —— 不需要读微信进程内存，微信没运行也能解。
+- **明文布局**：`AES-ECB` 段（`aes_size` 向上取整到 16 字节）+ **16 字节明文元数据（不属于文件，必须丢弃）** + 尾部 XOR 段。这段元数据每次随机、和内容无关；留着会让 HEVC 在偏移 1024 处错位，wxgf 只能解出最上面几行、其余补成绿底（曾经的 514/516/518/524 全中招）。实测 5385 个 V2 文件里 5341 个的这段正好 16 字节；去掉后 wxgf 载荷长度正好等于消息 XML 的 `hevc_mid_size`。原图可能是微信自研 `wxgf` 容器（HEIF 类，常见看图软件打不开）：`wxgf` 头 4 字节魔数 + 头长度（18/19）+ 版本 + u16-BE 宽高，后面是 Annex-B 的 HEVC 分区；工具取最大的分区交给 `ffmpeg -f hevc … -c:v mjpeg` 转成 JPEG 作为 `file`，`files[]` 里另附 `role="original"` 的 wxgf 原始载荷。
+- **wxgf 只解出一部分**：修掉上面那 16 字节后，本机原图基本都能整张解出；只有真的没下载全（或文件本身坏了）时，解码后下半截才是纯绿底（RGB `0,135,0`）。工具按「纯绿像素 > 2%」判定不完整，此时 `file` 改成微信自己在聊天窗口渲染过的预览图（`cache\<yyyy-mm>\Message\<md5(chat_id)>\Bubble\<stem>_b.dat` 或 `<local_id>_<时间戳>_b.dat`，同样是 15 字节头 + V2 解密，解出来是明文 JPEG），`role="preview"`；那一截原图放 `role="partial"`。预览缓存会被清理，找不到时退回缩略图。
+- **定位**：`local_id` 省略时取该会话最近一条带本地文件的附件；给了 `local_id` 会在所有 `message_*.db` 分片里查找（老消息可能落在历史分片）。
+- **落盘**：图片写到 `attachments\<会话哈希前 8 位>\<local_id>.<ext>`（`out_dir` 可覆盖）；视频/文件不复制，直接返回微信目录里的原路径。
+- **错误码**：消息的附件未下载或已清理 → `ATTACHMENT_MISSING`；密钥推不出 → `IMAGE_KEY_UNAVAILABLE`（提示在微信里点开一次图片，或设 `WECHAT_IMAGE_CODE`）；非图片/视频/文件（语音、表情公众号卡片等）→ `ATTACHMENT_UNSUPPORTED`。
+### 5.4 `wechat_pull_unread` 语义（关键）
 
 - **默认读全部**：`chat` 省略时，按 `unread_count` 降序取前 `max_chats` 个会话，每会话最多 `limit_per_chat` 条，总数硬上限 500，多余用 `truncated:true` 标记。
 - **只读**：全程不写库、不点开会话、不清红点。返回里明确 `"marked_read":false`。
@@ -500,7 +510,8 @@ MCP read 工具
 | **P0 发送** | `src/mcp/*`、stdio 协议、`wechat_status`、发送三件套（复用 Controller，`mode=auto/uia/visual`） | ✅ 已完成 | tools/list 8→9 个工具；MCP `wechat_send_text` 给「文件传输助手」发送成功 |
 | **P1 读库** | `src/wcdb/{keys,crypto,sqlite,cache,store,decode}.rs`、密钥自提取 | ✅ 已完成 | 本机 `unread_total=7978` / 709 个会话（2026-12-08 实测），未读正文正确；26/26 库解锁 |
 | **P2 解码** | zstd（vendored ruzstd）+ XML appmsg + 发送者解析 | ✅ 已完成（文本/图片/引用/公众号摘要） | 文本消息 ct=4 解码率见 §7.6；图片消息返回 `[图片]` |
-| **P3 完整** | `get_attachment`（.dat 解码）、`search_messages`、`get_chat_info`、`send_batch` | ⬜ 未实现 | 调这些名字返回 `UNKNOWN_TOOL` |
+| **P2.5 附件** | `get_attachment`：图片 `.dat` 解码（V1 固定密钥；V2 用 `md5(code + wxid)[:16]` 离线派生 AES、`code & 0xFF` 作 XOR 密钥；**跳过 AES 段后的 16 字节明文元数据**）、按 local_id 跨分片查找、视频/文件真实路径、wxgf 原图用 ffmpeg 转 JPEG | ✅ 已完成 | 6 个会话的图片、4 个视频、多个月份的文件消息均落盘；local_id 524 缩略图与独立参考实现 md5 完全一致（`973209bd68ac0c5fb157d4ae2a136da7`） |
+| **P3 完整** | `search_messages`、`get_chat_info`、`send_batch` | ⬜ 未实现 | 调这些名字返回 `UNKNOWN_TOOL` |
 | **P4 打磨** | HTTP `/mcp`、安装脚本、`doctor --wcdb`、CI | ⬜ 未实现 | 目前 stdio + `keys` 子命令 |
 
 P0 完成即可「发消息」上线；P1 完成即可用「谁在等我回复」；P2 起才谈「拉到的内容能不能直接读」。
@@ -528,7 +539,8 @@ P0 完成即可「发消息」上线；P1 完成即可用「谁在等我回复�
 4. **发送确认**：默认直接发（`require_confirm:false`），`dry_run` 可选。
 5. **工具命名**：沿用 `wechat_*` 前缀。
 
-仍待定：`get_attachment` 的图片/文件落盘策略（`.dat` 解码成本与磁盘占用）。
+6. **附件落盘**：`get_attachment` 把图片解到 `%LOCALAPPDATA%\wechat-automation\attachments\<会话哈希前 8 位>\<local_id>.<ext>`（`out_dir` 可覆盖），视频/文件不复制、直接返回微信目录里的原路径——复制只会白占磁盘。
+7. **V2 图片密钥离线派生**：`key_<code>_*`（`%APPDATA%\Tencent\xwechat` 下）文件名里的 code 与账号 wxid 拼出 AES key，不需要读微信进程内存，因此微信没运行时也能取图。
 
 ---
 

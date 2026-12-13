@@ -35,7 +35,7 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 
 ---
 
-## 2. 工具一览（9 个）
+## 2. 工具一览（11 个）
 
 | 工具 | 入参 | 返回要点 |
 | --- | --- | --- |
@@ -46,6 +46,7 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 | `wechat_list_sessions` | `limit?`(1-200), `query?`, `unread_only?`, `groups_only?` | `{count,sessions:[{chat_id,name,is_group,unread,last_time,last_timestamp,last_type,last_sender,last_message}]}` |
 | `wechat_get_unread` | `limit?`(1-100, 默认 10), `max_messages_per_chat?`(0-100, 默认 20) | `{unread_total,unread_chat_count,unread_total_listed,chat_count,chats:[{chat_id,name,is_group,unread,last_time,last_timestamp,messages_truncated,messages:[…]}]}` |
 | `wechat_get_messages` | `chat`, `limit?`(1-300, 默认 50), `offset?` | `{chat_id,name,is_group,offset,returned,total_matched,has_more,messages:[…]}`，`messages` 按时间正序 |
+| `wechat_get_attachment` | `chat`, `local_id?`, `out_dir?` | `{chat_id,local_id,type,title,sender,timestamp,scheme,file,thumbnail,files[]{role,path,format,bytes},source,note}`：图片解密 `.dat` 后落盘，视频/文件给真实路径 |
 | `wechat_search_contacts` | `query?`, `limit?`(1-200, 默认 20) | `{count,contacts:[{chat_id,display_name,nick_name,remark,alias,is_group}]}` |
 | `wechat_extract_keys` | `out_path?` | `{ok,code,message,matched,total,pids,elapsed_ms,keys_file}`，**不返回密钥内容** |
 

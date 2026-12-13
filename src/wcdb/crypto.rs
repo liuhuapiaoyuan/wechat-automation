@@ -534,6 +534,88 @@ pub fn apply_wal(key_ctx: &KeyCtx, aes: &AesKey, wal_path: &Path, dst: &Path) ->
     Ok(patched)
 }
 
+// ---- 附件解密用的 AES-ECB ----
+
+/// AES-ECB 解密一段数据（微信 4.x 的 .dat 附件用，16 / 32 字节密钥）。
+///
+/// 微信图片的密钥是 md5(十进制 code + wxid) 的前 16 个 ASCII 字符，只加密文件
+/// 头部的一段；这里不追求去填充——明文长度由 .dat 头里的 aes_size 决定，
+/// 调用方自己截断。
+pub fn aes_ecb_decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    if key.len() != 16 && key.len() != 32 {
+        return Err(format!("AES 密钥长度必须是 16 或 32 字节，实际 {}", key.len()));
+    }
+    if data.is_empty() || data.len() % 16 != 0 {
+        return Err(format!(
+            "AES-ECB 数据长度必须是 16 的整数倍，实际 {} 字节",
+            data.len()
+        ));
+    }
+    let algorithm = win::wide("AES");
+    let mut provider = ptr::null_mut();
+    let status =
+        unsafe { BCryptOpenAlgorithmProvider(&mut provider, algorithm.as_ptr(), ptr::null(), 0) };
+    if status != STATUS_SUCCESS {
+        return Err(status_error("BCryptOpenAlgorithmProvider(AES)", status));
+    }
+    let guard = ProviderGuard(provider);
+    let mode = wide_bytes("ChainingModeECB");
+    let chaining = win::wide("ChainingMode");
+    let status = unsafe {
+        BCryptSetProperty(
+            guard.0,
+            chaining.as_ptr(),
+            mode.as_ptr(),
+            mode.len() as u32,
+            0,
+        )
+    };
+    if status != STATUS_SUCCESS {
+        return Err(status_error("BCryptSetProperty(ChainingModeECB)", status));
+    }
+    let object_len = property_u32(guard.0, "ObjectLength")?;
+    let mut object = vec![0u8; object_len as usize];
+    let mut handle: win::HANDLE = ptr::null_mut();
+    let status = unsafe {
+        BCryptGenerateSymmetricKey(
+            guard.0,
+            &mut handle,
+            object.as_mut_ptr(),
+            object_len,
+            key.as_ptr(),
+            key.len() as u32,
+            0,
+        )
+    };
+    if status != STATUS_SUCCESS {
+        return Err(status_error("BCryptGenerateSymmetricKey", status));
+    }
+    let mut out = vec![0u8; data.len()];
+    let mut produced: u32 = 0;
+    let status = unsafe {
+        BCryptDecrypt(
+            handle,
+            data.as_ptr() as *mut u8,
+            data.len() as u32,
+            ptr::null(),
+            ptr::null_mut(),
+            0,
+            out.as_mut_ptr(),
+            out.len() as u32,
+            &mut produced,
+            0,
+        )
+    };
+    unsafe {
+        BCryptDestroyKey(handle);
+    }
+    if status != STATUS_SUCCESS {
+        return Err(status_error("BCryptDecrypt(ECB)", status));
+    }
+    out.truncate(produced as usize);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

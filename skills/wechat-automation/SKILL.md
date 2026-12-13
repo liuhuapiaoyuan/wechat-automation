@@ -13,6 +13,7 @@ description: 通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
 | --- | --- | --- |
 | 谁找我 / 有什么未读 | `wechat_get_unread` 或 `scripts/wechat.ps1 unread` | 一次调用拿到未读会话 + 最近消息，不标记已读 |
 | 看和某人的聊天 | `wechat_get_messages` / `scripts/wechat.ps1 read <名字>` | 可按 wxid / 群 id / 备注 / 昵称定位 |
+| 取聊天里的图片 / 文件 / 视频 | `wechat_get_attachment` / `scripts/wechat.ps1 attach <名字> [-Id <local_id>]` | 图片是加密 `.dat`，工具解密后落盘给本地路径；wxgf 原图自动用 ffmpeg 转 JPEG，只缓存一部分时改用微信渲染缓存的预览图；视频/文件给微信目录里的真实路径 |
 | 找联系人 / 群 | `wechat_search_contacts` / `contacts <关键词>` | 返回 wxid，供后续精确定位 |
 | 发文本 | `wechat_send_text` / `send <名字> <内容>` | 有副作用；先 `-DryRun` 核验对象 |
 | 发图片 | `wechat_send_image` / `sendimage <名字> <URL或路径>` | 网络图需本机可访问的直链 |
@@ -101,7 +102,7 @@ MCP：`wechat_get_messages { chat, limit, offset }`。`chat` 可以是 wxid（`w
 | type | 含义 | text 内容 |
 | --- | --- | --- |
 | `text` | 文本 | 原文 |
-| `image` / `video` / `voice` / `emoji` | 图片 / 视频 / 语音 / 表情 | 占位说明（不下载媒体） |
+| `image` / `video` / `voice` / `emoji` | 图片 / 视频 / 语音 / 表情 | 占位说明（`[图片]`/`[视频]`/`[语音]`/`[表情]`）；要真文件用 2.2.1 的 `wechat_get_attachment` |
 | `contact_card` | 名片 | 名片信息 |
 | `location` | 位置 | 位置名与地址 |
 | `appmsg` | 公众号文章、文件、引用、小程序、视频号、商品等 | 标题或摘要；引用消息额外带 `quoted` |
@@ -110,6 +111,26 @@ MCP：`wechat_get_messages { chat, limit, offset }`。`chat` 可以是 wxid（`w
 | `type_N` | 未知类型 | 通常为空，不要据此编造内容 |
 
 zstd 压缩的正文会自动解压；解压失败时 `text` 为空并附 `text_error`，不要据此编造内容。
+
+### 2.2.1 取图片、文件、视频
+
+`get_messages` 里的图片/视频只是占位符，真正的文件要用 `wechat_get_attachment` 取：
+
+```powershell
+.\scripts\wechat.ps1 attach "黄忠威"              # 该会话最近一条带本地文件的附件
+.\scripts\wechat.ps1 attach "黄忠威" -Id 524      # 指定消息，跨所有分片查找
+.\scripts\wechat.ps1 attach "黄忠威" -Id 524 -OutDir D:\temp
+```
+
+MCP：`wechat_get_attachment { chat, local_id?, out_dir? }`。返回 `file`（可直接打开/发送的路径）、`thumbnail`、`files[]`（`role` 为 `file`/`thumbnail`/`preview`/`partial`/`original`）与 `source`（微信原始文件）。
+
+- 图片是 V2 加密的 `.dat`，工具用 `key_<code>_*` 文件名里的 code 与账号 wxid 离线推密钥，微信没运行也能解；
+- 原图可能是微信自研 `wxgf` 容器（HEIF 类），工具会调本机 `ffmpeg` 转成 JPEG：`file` 就是转换结果，`original` 是解密后的原始载荷；没装 ffmpeg（PATH 里找不到、也没设 `WECHAT_FFMPEG`）时 `file` 退回缩略图；
+- 正常情况下 wxgf 会整张解出（全分辨率 JPEG）；只有本机这份原图确实没下载全（解码后下半截是纯绿底）时，`file` 才换成微信自己在聊天窗口渲染过的完整预览图（`role="preview"`），只解出来的那一截放 `role="partial"`——**看图优先用 `file`，别用 `partial`**；
+- 视频/文件不复制，直接给 `msg\video`、`msg\file` 下的原路径；
+- 报 `ATTACHMENT_MISSING` = 这条消息的附件没下载到本机（在微信里点开一次即可），不要伪造路径；
+- 报 `IMAGE_KEY_UNAVAILABLE` = 推不出该账号的图片密钥，提示用户在微信里点开一次图片，或设 `WECHAT_IMAGE_CODE`；
+- 取到的图片可以用 `read_image` 看内容，再回答用户「这张图是什么」。
 
 ### 2.3 会话列表与联系人
 
@@ -260,7 +281,7 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy    # 全局；装�
 ```
 
 - stdio 传输，日志只走 stderr，stdout 是纯 JSON-RPC；
-- 10 个工具：`wechat_status`、`wechat_get_unread`、`wechat_list_sessions`、`wechat_get_messages`、`wechat_search_contacts`、`wechat_send_text`、`wechat_send_image`、`wechat_send_file`、`wechat_screenshot`、`wechat_extract_keys`；
+- 11 个工具：`wechat_status`、`wechat_get_unread`、`wechat_list_sessions`、`wechat_get_messages`、`wechat_get_attachment`、`wechat_search_contacts`、`wechat_send_text`、`wechat_send_image`、`wechat_send_file`、`wechat_screenshot`、`wechat_extract_keys`；
 - 首次读会等 10 秒左右（提取密钥 + 解密），属预期；可在 `config.json` 用 `mcp.db.auto_extract=false` 关掉自动提取（那就得自己先跑 `keys`）。
 
 ### 5.3 没有 MCP 时
@@ -367,6 +388,7 @@ wechat-automation.exe doctor windows    :: 列出所有微信窗口
 | `wechat_get_unread` | `limit`(1–100, 默认 10)、`max_messages_per_chat`(0–100, 默认 20) |
 | `wechat_list_sessions` | `limit`(1–200, 默认 30)、`query`、`unread_only`、`groups_only` |
 | `wechat_get_messages` | `chat`、`limit`(1–300, 默认 50)、`offset`(默认 0) |
+| `wechat_get_attachment` | `chat`、`local_id`(可选)、`out_dir`(可选) |
 | `wechat_search_contacts` | `query`、`limit`(1–200, 默认 20) |
 | `wechat_send_text` | `to`、`content`、`mode`(`auto/uia/visual`)、`dry_run`、`point`(`{x,y}` 窗口内像素) |
 | `wechat_send_image` | `to`、`image`(URL 或本地路径)、`mode`、`dry_run`、`point` |

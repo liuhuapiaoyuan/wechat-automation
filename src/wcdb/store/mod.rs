@@ -6,6 +6,7 @@
 //!
 //! 本模块只返回 `model` 里的结构化数据，JSON 与文案由 `mcp::view` 组装。
 
+mod attach;
 pub mod error;
 mod contacts;
 mod messages;
