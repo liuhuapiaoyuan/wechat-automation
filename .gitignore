@@ -22,11 +22,48 @@ wechat-ocr-bundle/
 # 系统垃圾文件
 Thumbs.db
 desktop.ini
+.DS_Store
 
 # DSH 会话诊断输出
 .dsh-chapters/
+/.dsh/
 
 # npx skills 在项目内安装时生成
 skills-lock.json
 .agents/skills/
 .claude/skills/
+
+# Python 字节码缓存
+__pycache__/
+*.pyc
+
+# 调试探针：tmp_* / _* 是抓窗口、试点击、解 .dat 的一次性脚本及其产物
+/tmp_*
+/_*
+
+# 临时解码与生图产物（附件 .dat / wxgf 试验、图片生成输出）
+/.tmp_wxgf/
+/_tmp_att2/
+/generate/
+
+# 后台守护进程的运行状态（pid / lock / 状态 json，state/ 里还存着试跑脚本）
+/state/
+
+# 本地小实验（HTML / 截图 / 音视频素材，与微信自动化本身无关）
+/arena/
+/cards/
+/kids/
+
+# 本机一次性脚本与数据：依赖本机微信窗口或素材，换台机器不可复现，故不入库
+# （如需把其中某个正经化成仓库工具：改 .gitignore 后 git add，或 git add -f）
+/make_*.py
+/mp4_to_gif*.py
+/dl_card_video.py
+/probe_assets.py
+/extract_docx.py
+/send_safe.py
+/supervisor.py
+/wechat_watch.py
+/wx_send_verified.py
+/cards_data.json
+/map_data_*.json
