@@ -24,9 +24,10 @@ Thumbs.db
 desktop.ini
 .DS_Store
 
-# DSH 会话诊断输出
+# DSH 会话诊断输出与技能目录刷新时的临时克隆
 .dsh-chapters/
 /.dsh/
+/.tmp-*/
 
 # npx skills 在项目内安装时生成
 skills-lock.json
