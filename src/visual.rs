@@ -311,6 +311,10 @@ fn looks_like_count(token: &str) -> bool {
 }
 
 /// 明显不是会话名的行（提示、预览、省略文本等）。
+fn without_whitespace(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
 fn is_noise_line(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -318,7 +322,7 @@ fn is_noise_line(text: &str) -> bool {
     }
     // 内置 OCR 偶尔逐字加空格（「查 看 全 部」）；先去掉全部空白，再判噪点。
     // 注意只 remove 空白、不去标点，后面还要靠省略号/方括号判形态。
-    let compact: String = trimmed.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let compact = without_whitespace(trimmed);
     if compact.is_empty() {
         return true;
     }
@@ -404,7 +408,10 @@ fn short_panel_line(normalized: &str) -> bool {
 
 /// 有搜索结果时才会出现的锚点（「查看全部(N)」「没有找到」「最常用」标题、
 /// 群聊行的「包含:关键词」副标题）。
-fn panel_results_marker(normalized: &str) -> bool {
+///
+/// `normalized` 已去掉标点，不能用来判「包含:」；`compact` 只去空白、保留冒号，
+/// 用于识别群聊结果副标题（OCR 逐字加空格时也能匹配）。
+fn panel_results_marker(normalized: &str, compact: &str) -> bool {
     const MARKERS: [&str; 4] = ["最常用", "最常使用", "查看全部", "没有找到"];
     if !short_panel_line(normalized) {
         return false;
@@ -414,7 +421,7 @@ fn panel_results_marker(normalized: &str) -> bool {
     }
     // 群聊结果行的副标题形如「包含:大头壳麻麻」，冒号是面板独有的格式；
     // 会话列表的消息预览不会带这个冒号。
-    normalized.starts_with("包含:") || normalized.starts_with("包含：")
+    compact.starts_with("包含:") || compact.starts_with("包含：")
 }
 
 /// 只要搜索面板展开就会出现、会话列表里不会出现的锚点。
@@ -437,7 +444,7 @@ pub(crate) fn search_panel_state(text: &OcrText) -> PanelState {
         if normalized.is_empty() {
             continue;
         }
-        if panel_results_marker(&normalized) {
+        if panel_results_marker(&normalized, &without_whitespace(&line.text)) {
             return PanelState::Results;
         }
         if panel_open_marker(&normalized) {
@@ -1278,6 +1285,11 @@ mod tests {
             ocr_line("智慧课件反馈", 130.0, 110.0, 100.0),
         ]);
         assert_eq!(search_panel_state(&home), PanelState::Home);
+
+        // 只有群聊副标题「包含:关键词」也必须能判 Results：ocr::normalize 会删掉
+        // 冒号，所以侧栏判断改用只去空白的文本（顺便覆盖逐字加空格情形）。
+        let group_only = text_of(vec![ocr_line("包 含 : 大 头 壳 麻 麻", 130.0, 232.0, 110.0)]);
+        assert_eq!(search_panel_state(&group_only), PanelState::Results);
     }
 
     #[test]

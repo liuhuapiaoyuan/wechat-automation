@@ -87,7 +87,7 @@ pub fn run(args: &[String]) -> i32 {
     let out = match out.or_else(wxocr::default_bundle_dir) {
         Some(path) => path,
         None => {
-            eprintln!("无法确定默认输出目录（LOCALAPPDATA 未设置），请用 --out 指定");
+            eprintln!("无法确定默认输出目录（无法确定用户状态目录），请用 --out 指定");
             return 2;
         }
     };

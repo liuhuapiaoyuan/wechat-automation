@@ -1350,7 +1350,7 @@ unsafe extern "system" fn enum_window_handles_cb(hwnd: HWND, lparam: isize) -> B
 
 /// 按「更像是微信主窗口」排序的候选顶层窗口句柄。
 ///
-/// 调用方（`uia::wechat_window_element`）直接用每个句柄 `Element::from_handle`，
+/// 调用方（`wechat::main_window_element`）直接用每个句柄 `Element::from_handle`，
 /// 不再从桌面根元素 `FindFirst` —— 那会逐个读所有顶层窗口的属性，在别的机器上
 /// 实测会卡死（`wechat_status` 首屏停在 UIA 探测）。
 pub fn wechat_window_candidates() -> Vec<HWND> {

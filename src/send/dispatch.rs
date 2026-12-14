@@ -109,7 +109,7 @@ pub fn should_fallback(code: &str) -> bool {
 /// `wechat_status` 据此提示调用方优先用 `mode:"visual"`。
 pub fn probe_uia() -> (bool, usize) {
     uia::ensure_com();
-    match crate::doctor::find_main_window() {
+    match crate::wechat::main_window_element() {
         Some(element) => {
             let count = element.descendant_count_native();
             (count > 5, count)

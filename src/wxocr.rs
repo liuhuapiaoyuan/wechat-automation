@@ -342,11 +342,9 @@ pub fn exe_dir() -> Option<PathBuf> {
         .and_then(|path| path.parent().map(|dir| dir.to_path_buf()))
 }
 
-/// 默认离线包目录：LOCALAPPDATA 下的 wechat-automation/wechat-ocr-bundle。
+/// 默认离线包目录：用户状态目录下的 wechat-ocr-bundle。
 pub fn default_bundle_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .map(|dir| dir.join("wechat-automation").join(BUNDLE_DIR_NAME))
+    crate::config::state_dir().map(|dir| dir.join(BUNDLE_DIR_NAME))
 }
 
 fn install_dir() -> Option<PathBuf> {

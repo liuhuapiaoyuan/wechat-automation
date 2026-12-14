@@ -280,6 +280,8 @@ tools/call wechat_send_text
 
 ### 6.2 配置项
 
+> 历史设计稿：下面部分字段（如 `read.*`）未按此实现；当前账号目录配置键是顶层 `mcp.account_dir`（或环境变量 `WECHAT_ACCOUNT_DIR`），现行键见 [../guide/config.md](../guide/config.md)。
+
 ```jsonc
 "mcp": {
   "transport": "stdio",
@@ -291,7 +293,7 @@ tools/call wechat_send_text
   },
   "read": {
     "enabled": true,
-    "account": "",               // 空=自动发现最近活跃账号
+    "account": "",               // 历史设计；当前实现用顶层 mcp.account_dir
     "cache_dir": "",             // 空=%LOCALAPPDATA%\wechat-automation\db-cache
     "include_official": true,    // 是否含公众号（biz_message）
     "zstd": "auto",              // auto | off
@@ -436,7 +438,7 @@ MCP read 工具
 
 - **公众号**（`gh_*`、`xingbakezhongguo` 等）：消息不在 `message_*.db`，而在 `biz_message_0.db`（508 MB，同样 `Msg_<md5>` 表结构）。默认 `include_official:true`，但**惰性解密**（首次拉公众号消息多花 3-6s），并在 `wechat_status` 里暴露该库缓存状态。
 - **折叠群**（`@placeholder_foldgroup`）：会话名无意义，未读是聚合值。处理：不单列，返回 `folded:true`，把其中的群用 `contact` 里的成员关系展开（P3，先给聚合计数）。
-- **多账号**：`xwechat_files/<wxid_hash>/db_storage` 有多个账号目录；默认选最近修改的活跃账号，可用 `read.account` 指定。
+- **多账号**：`xwechat_files/<wxid_hash>/db_storage` 有多个账号目录；默认按消息库文件 mtime 选最近活跃账号，可用 `mcp.account_dir` 指定。
 
 ### 8.4 游标与去重
 

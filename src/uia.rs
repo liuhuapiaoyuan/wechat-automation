@@ -282,22 +282,6 @@ impl Element {
         Ok(Element { ptr: out })
     }
 
-    /// 直接绑定到微信顶层窗口句柄，绕开桌面根元素的遍历。
-    ///
-    /// 有些机器上 `IUIAutomation::GetRootElement()` 的 GetFirstChild/FindFirst
-    /// 会阻塞几十秒甚至更久（status 就卡在这里）。Win32 的 EnumWindows 很快，
-    /// 拿到 HWND 后 ElementFromHandle 只接触这一个窗口，不再扫整个桌面。
-    pub fn wechat_window() -> Option<Element> {
-        for hwnd in crate::win::wechat_window_candidates() {
-            if let Ok(element) = Element::from_handle(hwnd) {
-                if element.is_valid() {
-                    return Some(element);
-                }
-            }
-        }
-        None
-    }
-
     pub fn focused() -> Option<Element> {
         let auto = automation();
         if auto.is_null() {

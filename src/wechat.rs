@@ -36,6 +36,18 @@ const IMAGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleW
 #[allow(unused_imports)]
 pub use crate::send::result::{MatchInfo, SendResult};
 
+/// 找到微信主窗口并把它的句柄直接绑定为 UI Automation 元素。
+///
+/// 候选顺序由 `win::wechat_window_candidates()`（纯 Win32 枚举）决定；拿到 HWND 后
+/// 用 `Element::from_handle` 只绑定这一个窗口。这样不再从桌面根元素遍历整棵 UI 树，
+/// 避免部分机器上 `wechat_status` 的 UIA 探测被阻塞。
+pub fn main_window_element() -> Option<Element> {
+    win::wechat_window_candidates()
+        .into_iter()
+        .filter_map(|hwnd| Element::from_handle(hwnd).ok())
+        .find(|element| element.is_valid())
+}
+
 pub struct Controller {
     lock_mouse_during_send: bool,
     input_lock_depth: u32,
@@ -195,7 +207,7 @@ impl Controller {
     }
 
     fn find_main_window(&mut self) -> Option<Element> {
-        Element::wechat_window()
+        main_window_element()
     }
 
     /// Look the WeChat window up, waking it with Ctrl+Alt+W when necessary.

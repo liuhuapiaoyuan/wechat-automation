@@ -50,12 +50,11 @@ pub fn capture_window(visual: &Visual, region: Option<Region>) -> Result<Shot, S
 
 /// `%LOCALAPPDATA%\wechat-automation\shots`。
 pub fn shots_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|base| PathBuf::from(base).join("wechat-automation").join("shots"))
+    crate::config::state_dir().map(|dir| dir.join("shots"))
 }
 
 fn save(picture: &capture::Image) -> Result<String, String> {
-    let dir = shots_dir().ok_or_else(|| "无法确定截图目录（LOCALAPPDATA 未设置）".to_string())?;
+    let dir = shots_dir().ok_or_else(|| "无法确定截图目录（无法确定用户状态目录）".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|error| format!("创建截图目录失败: {}", error))?;
     let time = win::local_time();
     let name = format!(

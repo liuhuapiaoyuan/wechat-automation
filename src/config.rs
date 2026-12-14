@@ -1,6 +1,7 @@
 //! Configuration loading (config.json) compatible with the original Python layout.
 
 use crate::json::Json;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -20,15 +21,16 @@ fn exe_dir() -> Option<PathBuf> {
 /// `%LOCALAPPDATA%\wechat-automation`（全局安装 / 技能独立安装共用的用户级状态目录）。
 /// 环境变量缺失时按 `%USERPROFILE%\AppData\Local` 兜底，两者都没有则返回 None。
 pub fn state_dir() -> Option<PathBuf> {
-    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        if !base.is_empty() {
-            return Some(PathBuf::from(base).join("wechat-automation"));
-        }
+    let local = std::env::var_os("LOCALAPPDATA");
+    let profile = std::env::var_os("USERPROFILE");
+    state_dir_from(local.as_deref(), profile.as_deref())
+}
+
+fn state_dir_from(local_appdata: Option<&OsStr>, user_profile: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(base) = local_appdata.filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(base).join("wechat-automation"));
     }
-    let profile = std::env::var_os("USERPROFILE")?;
-    if profile.is_empty() {
-        return None;
-    }
+    let profile = user_profile.filter(|value| !value.is_empty())?;
     Some(
         PathBuf::from(profile)
             .join("AppData")
@@ -146,25 +148,6 @@ pub fn load() -> Result<Config, String> {
         message.push_str(&format!("（已查找: {}）", listed.join(", ")));
     }
     Err(message)
-}
-
-/// 建议的初始化配置文件路径，供 bootstrap 引导流程使用。
-///
-/// 优先当前目录（仓库根目录 / 开发目录），其次可执行文件所在目录，
-/// 两者都不成立时才返回相对路径 `config.json`。
-pub fn recommended_init_path() -> PathBuf {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    choose_init_path(&cwd, exe_dir())
-}
-
-fn choose_init_path(cwd: &Path, exe_dir: Option<PathBuf>) -> PathBuf {
-    if cwd.join("Cargo.toml").is_file() || cwd.join("config.json.example").is_file() {
-        return cwd.join("config.json");
-    }
-    match exe_dir {
-        Some(dir) => dir.join("config.json"),
-        None => PathBuf::from("config.json"),
-    }
 }
 
 impl Config {
@@ -358,31 +341,6 @@ mod tests {
     }
 
     #[test]
-    fn recommended_init_path_prefers_project_directory() {
-        let mut cwd = std::env::temp_dir();
-        cwd.push(format!("wechat_automation_init_{}", unique_suffix()));
-        std::fs::create_dir_all(&cwd).expect("create temp dir");
-        let exe = PathBuf::from("C:\\Program Files\\wechat-automation");
-        assert_eq!(
-            choose_init_path(&cwd, Some(exe.clone())),
-            exe.join("config.json")
-        );
-
-        std::fs::write(cwd.join("Cargo.toml"), "[package]\nname = \"x\"\n")
-            .expect("write Cargo.toml");
-        assert_eq!(
-            choose_init_path(&cwd, Some(exe.clone())),
-            cwd.join("config.json")
-        );
-
-        std::fs::remove_file(cwd.join("Cargo.toml")).expect("remove Cargo.toml");
-        std::fs::write(cwd.join("config.json.example"), "{}").expect("write example");
-        assert_eq!(choose_init_path(&cwd, Some(exe)), cwd.join("config.json"));
-
-        let _ = std::fs::remove_dir_all(&cwd);
-    }
-
-    #[test]
     fn candidate_paths_include_user_level_config_before_cwd() {
         let env = PathBuf::from("C:\\override\\config.json");
         let exe_dir = PathBuf::from("C:\\Users\\u\\.agents\\skills\\wechat-automation\\bin");
@@ -405,5 +363,23 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn state_dir_prefers_local_appdata_then_user_profile() {
+        assert_eq!(
+            state_dir_from(
+                Some(OsStr::new("C:\\Local")),
+                Some(OsStr::new("C:\\Users\\u"))
+            ),
+            Some(PathBuf::from("C:\\Local\\wechat-automation"))
+        );
+        assert_eq!(
+            state_dir_from(Some(OsStr::new("")), Some(OsStr::new("C:\\Users\\u"))),
+            Some(PathBuf::from(
+                "C:\\Users\\u\\AppData\\Local\\wechat-automation"
+            ))
+        );
+        assert_eq!(state_dir_from(None, None), None);
     }
 }

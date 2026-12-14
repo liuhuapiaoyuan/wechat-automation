@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! result / paths          ← 纯数据与纯逻辑，谁都可以用
-//! dispatch                ← 只依赖 result + 两个后端（uia / visual）
+//! dispatch                ← 依赖 result、两个后端（uia / visual）与 wechat::Controller
 //! mcp::send / cli         ← 参数解析、确认、锁、输出，不再复制发送策略
 //! ```
 

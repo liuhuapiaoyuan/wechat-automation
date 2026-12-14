@@ -105,7 +105,7 @@ wechat-automation.exe doctor windows    :: 顶层窗口列表（确认微信到�
 | 代码 | 含义 | 处理 |
 | --- | --- | --- |
 | `DB_KEYS_MISSING` | 还没有本地库密钥 | 首次读会自动提取；反复失败说明微信未登录或被拦截，跑 `keys` 看报错 |
-| `DB_NOT_FOUND` / `DB_UNAVAILABLE` | 找不到 / 打不开微信 4.x 数据目录 | 确认是微信 4.x、已登录；`status` 看 `local_db.account_dir`；找不到目录时 `local_db.searched_roots` 列出找过的所有位置。新版自动找 `%USERPROFILE%\xwechat_files`（旧版漏了这里）、Documents、注册表 `FileSavePath`、各逻辑盘根；也可在 config 设 `mcp.account_dir` 或环境变量 `WECHAT_ACCOUNT_DIR`（账号目录本身或上级 `xwechat_files` 都行） |
+| `DB_NOT_FOUND` / `DB_UNAVAILABLE` | 找不到 / 打不开微信 4.x 数据目录 | 确认是微信 4.x、已登录；`status` 看 `local_db.account_dir`；找不到目录时 `local_db.searched_roots` 列出找过的所有位置。新版自动找 `%USERPROFILE%\xwechat_files`（旧版漏了这里）、Documents、注册表 `FileSavePath`、各逻辑盘根；也可在 config 设 `mcp.account_dir` 或环境变量 `WECHAT_ACCOUNT_DIR`（账号目录本身或上级 `xwechat_files` 都行）。显式指向无效目录会直接报错，不会回退去读另一个账号 |
 | `SQLITE_DLL_MISSING` | 系统缺 `winsqlite3.dll` | 极老/精简系统；读能力不可用，发送不受影响 |
 | `KEYS_EXTRACT_FAILED` | 密钥提取失败 | 微信改结构或被拦截；可手动指定密钥文件 |
 | `ATTACHMENT_MISSING` | 附件没下载到本机 | 在微信里点开一次 |

@@ -622,7 +622,7 @@ mod tests {
 
     fn sample_key() -> Option<([u8; KEY_SZ], std::path::PathBuf)> {
         let keys = crate::wcdb::keys::load_keys_file().ok()?;
-        let account = crate::wcdb::keys::discover_account_dir()?;
+        let account = crate::wcdb::keys::discover_account_dir().ok()?;
         let entry = keys
             .iter()
             .find(|entry| entry.rel_path.ends_with("message/message_0.db"))?;

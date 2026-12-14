@@ -75,7 +75,7 @@
 | `mcp.send.lock_timeout_ms` | int | `30000` | 等发送锁的毫秒数，超时返回 `BUSY` |
 | `mcp.db.auto_extract` | bool | `true` | 读工具首次调用若无密钥，是否自动提取一次 |
 | `mcp.db_keys_file` | string | `""` | 密钥文件路径。空 = `WECHAT_DB_KEYS` → `%LOCALAPPDATA%\wechat-automation\db_keys.json` |
-| `mcp.account_dir` | string | `""` | 指定微信数据目录（多账号）。可写账号目录本身，也可写上级 `xwechat_files`；空 = 自动发现：`%USERPROFILE%\xwechat_files`、`Documents\xwechat_files`、注册表 `FileSavePath`、各逻辑盘根，多个账号取最近修改的 |
+| `mcp.account_dir` | string | `""` | 指定微信数据目录（多账号）。可写账号目录本身，也可写上级 `xwechat_files`；空 = 自动发现：`%USERPROFILE%\xwechat_files`、`Documents\xwechat_files`、注册表 `FileSavePath`、各逻辑盘根；多个账号按 `db_storage/message` 下最新文件的 mtime 取最近活跃的。显式指定但无效会报错，不会回退到其他账号 |
 
 ## 环境变量一览
 

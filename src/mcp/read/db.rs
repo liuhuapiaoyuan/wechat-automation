@@ -75,7 +75,7 @@ pub(super) fn db_health() -> Json {
             ])
         }
         Err(err) => {
-            let searched: Vec<Json> = crate::wcdb::keys::candidate_roots()
+            let searched: Vec<Json> = crate::wcdb::keys::searched_account_locations()
                 .iter()
                 .map(|path| Json::str_of(path.display().to_string()))
                 .collect();

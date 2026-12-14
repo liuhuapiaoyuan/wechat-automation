@@ -352,7 +352,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8808/" -Method Post -ContentType "appli
 
 查找顺序：`WECHAT_AUTOMATION_CONFIG` → exe 所在目录 → 向上三级父目录 → `%LOCALAPPDATA%\wechat-automation\config.json` → 当前目录。`serve` 首次运行自动生成（随机 token、`127.0.0.1:8808`）：当前目录是仓库就写仓库根，否则写 `%LOCALAPPDATA%\wechat-automation\config.json`。
 
-账号目录自动发现：`mcp.account_dir`（或环境变量 `WECHAT_ACCOUNT_DIR`）可指向账号目录，也可直接指向上级 `xwechat_files`；不配置时自动遍历 `%USERPROFILE%\xwechat_files`、`Documents\xwechat_files`、注册表 `FileSavePath`（如果微信改过保存位置）与所有逻辑盘根，多账号取最近修改的那个。
+账号目录自动发现：`mcp.account_dir`（或环境变量 `WECHAT_ACCOUNT_DIR`）可指向账号目录，也可直接指向上级 `xwechat_files`；不配置时自动遍历 `%USERPROFILE%\xwechat_files`、`Documents\xwechat_files`、注册表 `FileSavePath`（如果微信改过保存位置）与所有逻辑盘根；多账号按 `db_storage/message` 下最新文件 mtime 取最近活跃的。显式指定了无效目录会直接报错，不会静默回退到其他账号。
 
 常用键：`token`、`host`、`port`、`message_interval`（队列间隔秒）、`lock_mouse_during_send`、`visual`、`ocr_engine`（`auto|wechat|system`）、`llm.*`（歧义候选的大模型决议，可选）、`log_level`、`mcp.db.auto_extract`。完整示例见 `config.json.example`。
 

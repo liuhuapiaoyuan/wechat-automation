@@ -11,7 +11,7 @@
 | 显式指定 | `send --visual`、配置 `visual: true`、`mcp.send.mode: "visual"` |
 | `auto` 默认 | 先探测 UIA；能用就走 UIA，不能用自动转视觉 |
 
-判定逻辑在 `send/dispatch.rs`，探测也在同文件的 `probe_uia()`（`Element::wechat_window()` 先用 Win32 `EnumWindows` 找窗口句柄再 `ElementFromHandle`，不遍历桌面根元素）。`doctor counts` 打印的就是这个数字，可以人工核对。
+判定逻辑在 `send/dispatch.rs`，探测也在同文件的 `probe_uia()`（`wechat::main_window_element()` 先用 Win32 `EnumWindows` 找窗口句柄再 `ElementFromHandle`，不遍历桌面根元素）。`doctor counts` 打印的就是这个数字，可以人工核对。
 
 ## 2. 视觉发送的形状
 

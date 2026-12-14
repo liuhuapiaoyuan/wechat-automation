@@ -36,7 +36,7 @@ pub struct Store {
 impl Store {
     /// 定位账号目录 + 载入密钥。失败时给出可操作的提示。
     pub fn open() -> Result<Store, StoreError> {
-        let account_dir = keys::discover_account_dir().ok_or(StoreError::NoAccount)?;
+        let account_dir = keys::discover_account_dir().map_err(StoreError::NoAccount)?;
         let keys = keys::load_keys_file().map_err(StoreError::KeysMissing)?;
         if keys.is_empty() {
             return Err(StoreError::KeysMissing(format!(

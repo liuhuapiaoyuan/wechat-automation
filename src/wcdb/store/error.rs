@@ -9,8 +9,9 @@ pub const KEYS_MISSING: &str = "DB_KEYS_MISSING";
 
 #[derive(Debug, Clone)]
 pub enum StoreError {
-    /// 找不到微信数据目录（未安装 / 未登录 / 需要配置 mcp.account_dir）。
-    NoAccount,
+    /// 找不到微信数据目录（未安装 / 未登录 / 显式配置的 mcp.account_dir 不可用）。
+    /// 具体原因由账号发现函数给出。
+    NoAccount(String),
     /// 缺密钥：文件不存在、内容为空，或里面没有这个库。
     KeysMissing(String),
     /// 微信的数据目录存在，但目标库文件不在（未登录过该账号等）。
@@ -25,7 +26,7 @@ impl StoreError {
     /// 稳定的错误码，供 MCP 响应使用。
     pub fn code(&self) -> &'static str {
         match self {
-            StoreError::NoAccount => "DB_NOT_FOUND",
+            StoreError::NoAccount(_) => "DB_NOT_FOUND",
             StoreError::KeysMissing(_) => KEYS_MISSING,
             StoreError::DbNotFound(_) => "DB_NOT_FOUND",
             StoreError::Sqlite(_) => "DB_UNAVAILABLE",
@@ -36,7 +37,7 @@ impl StoreError {
     /// 失败后的下一步建议（可空）。
     pub fn hint(&self) -> Option<&'static str> {
         match self {
-            StoreError::NoAccount => Some(
+            StoreError::NoAccount(_) => Some(
                 "先打开并登录微信 4.x；仍找不到就运行 wechat_status 查看 local_db.searched_roots，\
                      或在 config.json 里设置 mcp.account_dir（也可用环境变量 WECHAT_ACCOUNT_DIR，\
                      可指向账号目录或其上级 xwechat_files 目录）",
@@ -57,12 +58,7 @@ impl StoreError {
 impl fmt::Display for StoreError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            StoreError::NoAccount => write!(
-                formatter,
-                "找不到微信 4.x 数据目录（xwechat_files/<账号>/db_storage）。\
-                 已自动查找 Documents、%USERPROFILE%\\xwechat_files 与各逻辑盘根；\
-                 也可在 config.json 的 mcp.account_dir 或环境变量 WECHAT_ACCOUNT_DIR 里指定"
-            ),
+            StoreError::NoAccount(detail) => write!(formatter, "{}", detail),
             StoreError::KeysMissing(detail) => write!(formatter, "{}", detail),
             StoreError::DbNotFound(detail) => write!(formatter, "数据库不存在: {}", detail),
             StoreError::Sqlite(detail) | StoreError::Argument(detail) => {

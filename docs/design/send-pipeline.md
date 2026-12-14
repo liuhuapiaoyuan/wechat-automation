@@ -33,7 +33,7 @@ POST /  {action, to[], content}     （HTTP，只入队）
 - 宿主给了 `point` → 直接 `visual` 并点该坐标
 
 `probe_uia()` 的结果会体现在 `wechat_status` 的 `wechat.uia_usable` / `uia_elements` 上，排障时先看这两个字段。
-`probe_uia()` 用 `Element::wechat_window()` 直接绑定微信 HWND（`EnumWindows` → `ElementFromHandle`），不从桌面根元素 `FindFirst`；旧实现遍历桌面树在部分机器上会阻塞 `wechat_status`。
+`probe_uia()` 用 `wechat::main_window_element()` 直接绑定微信 HWND（`EnumWindows` → `ElementFromHandle`），不从桌面根元素 `FindFirst`；旧实现遍历桌面树在部分机器上会阻塞 `wechat_status`。
 
 ## 3. UIA 后端
 

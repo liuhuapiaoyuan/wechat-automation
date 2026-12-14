@@ -119,7 +119,7 @@ pub fn run(args: &[String]) -> i32 {
                 "未生成"
             }
         ),
-        None => println!("OCR 离线包目录: 无法确定（LOCALAPPDATA 未设置，可用 bundle --out 指定）"),
+        None => println!("OCR 离线包目录: 无法确定（无法确定用户状态目录，可用 bundle --out 指定）"),
     }
     let configured = config::load()
         .map(|settings| settings.ocr_engine())
@@ -272,7 +272,7 @@ pub fn run(args: &[String]) -> i32 {
                 );
             }
         } else if mode == "wx" {
-            match find_main_window() {
+            match crate::wechat::main_window_element() {
                 Some(element) => {
                     println!("微信主窗口: {}", describe(&element, ""));
                     println!(
@@ -297,7 +297,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     let mut code = 1;
-    let window = find_main_window();
+    let window = crate::wechat::main_window_element();
     match &window {
         Some(element) => {
             code = 0;
@@ -352,9 +352,4 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     code
-}
-
-/// The same window lookup the Python controller performs.
-pub fn find_main_window() -> Option<Element> {
-    Element::wechat_window()
 }

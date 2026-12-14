@@ -47,16 +47,15 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// `%LOCALAPPDATA%\wechat-automation`
+/// `%LOCALAPPDATA%\wechat-automation`（由 `config::state_dir` 统一决定）。
+/// 两个环境变量都缺失时保留旧的兜底路径，避免把密钥/缓存写进当前目录根。
 pub fn state_dir() -> PathBuf {
-    if let Some(base) = env_path("LOCALAPPDATA") {
-        return base.join("wechat-automation");
-    }
-    env_path("USERPROFILE")
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("AppData")
-        .join("Local")
-        .join("wechat-automation")
+    config::state_dir().unwrap_or_else(|| {
+        PathBuf::from(".")
+            .join("AppData")
+            .join("Local")
+            .join("wechat-automation")
+    })
 }
 
 /// 密钥文件位置：config `mcp.db_keys_file` → 环境变量 → 状态目录默认值。
@@ -285,7 +284,36 @@ fn is_account_dir(path: &Path) -> bool {
         .is_file()
 }
 
-/// 在 `root` 的直接子目录里找最近修改过的账号目录，返回 (修改时间, 路径)。
+/// 账号的活跃时间：`db_storage/message` 下最新文件的 mtime。
+///
+/// 不直接用 `db_storage` 目录的 mtime：NTFS 目录 mtime 只在增删子项时更新，
+/// 消息库原地写入不会刷新它，会挑错“最近活跃账号”。空目录/读取失败时才退回旧行为。
+fn account_activity(account: &Path) -> std::time::SystemTime {
+    let message_dir = account.join("db_storage").join("message");
+    let mut newest = std::time::UNIX_EPOCH;
+    if let Ok(entries) = std::fs::read_dir(&message_dir) {
+        for entry in entries.flatten() {
+            if let Ok(metadata) = entry.metadata() {
+                if metadata.is_file() {
+                    if let Ok(stamp) = metadata.modified() {
+                        if stamp > newest {
+                            newest = stamp;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if newest == std::time::UNIX_EPOCH {
+        newest = message_dir
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(newest);
+    }
+    newest
+}
+
+/// 在 `root` 的直接子目录里找最近修改过的账号目录，返回 (活跃时间, 路径)。
 fn newest_account_in(root: &Path) -> Option<(std::time::SystemTime, PathBuf)> {
     let entries = std::fs::read_dir(root).ok()?;
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
@@ -294,11 +322,7 @@ fn newest_account_in(root: &Path) -> Option<(std::time::SystemTime, PathBuf)> {
         if !path.is_dir() || !is_account_dir(&path) {
             continue;
         }
-        let stamp = path
-            .join("db_storage")
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .unwrap_or(std::time::UNIX_EPOCH);
+        let stamp = account_activity(&path);
         if best
             .as_ref()
             .map(|(best_stamp, _)| stamp > *best_stamp)
@@ -319,29 +343,65 @@ fn account_from_hint(path: &Path) -> Option<PathBuf> {
     newest_account_in(path).map(|(_, found)| found)
 }
 
-/// 找到一个账号数据目录（含 `db_storage`）。多个时取最近修改的。
-pub fn discover_account_dir() -> Option<PathBuf> {
+/// 显式配置（config 优先于环境变量）。空值视为未配置。
+fn account_hint() -> Option<(&'static str, String)> {
     if let Ok(cfg) = config::load() {
         if let Some(value) = cfg.opt_str_at(&["mcp", "account_dir"]) {
-            let path = expand_path(&value);
-            if let Some(found) = account_from_hint(&path) {
-                return Some(found);
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(("mcp.account_dir", trimmed.to_string()));
             }
         }
     }
-    if let Some(value) = std::env::var("WECHAT_ACCOUNT_DIR")
-        .ok()
-        .filter(|v| !v.is_empty())
-    {
-        let path = PathBuf::from(value);
-        if let Some(found) = account_from_hint(&path) {
-            return Some(found);
+    if let Ok(value) = std::env::var("WECHAT_ACCOUNT_DIR") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(("WECHAT_ACCOUNT_DIR", trimmed.to_string()));
         }
+    }
+    None
+}
+
+fn searched_locations_with(hint: Option<(&str, &str)>, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some((_, value)) = hint {
+        out.push(expand_path(value.trim()));
+    }
+    for root in roots {
+        if !out.contains(root) {
+            out.push(root.clone());
+        }
+    }
+    out
+}
+
+/// 诊断用：显式 hint 的解析路径 + 自动发现候选根（去重）。
+pub fn searched_account_locations() -> Vec<PathBuf> {
+    let hint = account_hint();
+    let roots = candidate_roots();
+    searched_locations_with(hint.as_ref().map(|(source, value)| (*source, value.as_str())), &roots)
+}
+
+fn discover_account_dir_with(
+    hint: Option<(&str, &str)>,
+    roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    // 显式配置失效时绝不静默回退到另一个账号：只读消息也可能张冠李戴。
+    if let Some((source, value)) = hint {
+        let path = expand_path(value.trim());
+        if let Some(found) = account_from_hint(&path) {
+            return Ok(found);
+        }
+        return Err(format!(
+            "配置的微信账号目录不可用（{source}={value}，解析为 {}）。\
+             它应指向账号目录（含 db_storage/message/message_0.db）或上级 xwechat_files 目录。",
+            path.display()
+        ));
     }
 
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for root in candidate_roots() {
-        if let Some((stamp, path)) = newest_account_in(&root) {
+    for root in roots {
+        if let Some((stamp, path)) = newest_account_in(root) {
             if best
                 .as_ref()
                 .map(|(best_stamp, _)| stamp > *best_stamp)
@@ -351,7 +411,25 @@ pub fn discover_account_dir() -> Option<PathBuf> {
             }
         }
     }
-    best.map(|(_, path)| path)
+    best.map(|(_, path)| path).ok_or_else(|| {
+        "找不到微信 4.x 数据目录（xwechat_files/<账号>/db_storage）。已自动查找 Documents、\
+         %USERPROFILE%\\xwechat_files、注册表 FileSavePath 与各逻辑盘根；\
+         可在 config.json 设置 mcp.account_dir（或 WECHAT_ACCOUNT_DIR）。"
+            .to_string()
+    })
+}
+
+/// 找到一个账号数据目录（含 `db_storage`）。没有显式配置时，多个账号取最近活跃的。
+///
+/// 显式 `mcp.account_dir` / `WECHAT_ACCOUNT_DIR` 指向无效目录时返回错误，
+/// 不回退到自动发现，防止读错账号。
+pub fn discover_account_dir() -> Result<PathBuf, String> {
+    let hint = account_hint();
+    let roots = candidate_roots();
+    discover_account_dir_with(
+        hint.as_ref().map(|(source, value)| (*source, value.as_str())),
+        &roots,
+    )
 }
 
 /// `<account>/db_storage`
@@ -365,7 +443,7 @@ mod tests {
 
     #[test]
     fn discovers_account_or_skips() {
-        if let Some(path) = discover_account_dir() {
+        if let Ok(path) = discover_account_dir() {
             assert!(is_account_dir(&path), "{} 不像账号目录", path.display());
         }
     }
@@ -419,5 +497,109 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn unique_test_root(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "wechat_keys_{}_{}_{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ))
+    }
+
+    fn make_account(root: &Path, name: &str) -> PathBuf {
+        let account = root.join(name);
+        std::fs::create_dir_all(account.join("db_storage").join("message"))
+            .expect("create account dir");
+        std::fs::write(
+            account
+                .join("db_storage")
+                .join("message")
+                .join("message_0.db"),
+            b"",
+        )
+        .expect("write marker db");
+        account
+    }
+
+    fn set_modified(path: &Path, time: std::time::SystemTime) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open marker db");
+        file.set_modified(time).expect("set marker db mtime");
+    }
+
+    #[test]
+    fn invalid_explicit_account_hint_does_not_fall_back() {
+        let base = unique_test_root("strict_hint");
+        let valid = make_account(&base, "good_account");
+        let missing = base.join("typo_account");
+        let missing_text = missing.to_string_lossy().to_string();
+        let err = discover_account_dir_with(
+            Some(("WECHAT_ACCOUNT_DIR", missing_text.as_str())),
+            std::slice::from_ref(&valid),
+        )
+        .expect_err("invalid explicit hint must not fall back to another account");
+        assert!(err.contains("WECHAT_ACCOUNT_DIR"), "{}", err);
+        assert!(err.contains("typo_account"), "{}", err);
+
+        // 指向上级目录的 hint 仍然有效，无需环境变量/配置文件。
+        let parent_text = base.to_string_lossy().to_string();
+        let found = discover_account_dir_with(
+            Some(("mcp.account_dir", parent_text.as_str())),
+            &[],
+        )
+        .expect("parent hint should resolve");
+        assert_eq!(found, valid);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn newest_account_in_uses_message_file_mtime_not_directory_mtime() {
+        use std::time::{Duration, SystemTime};
+
+        let base = unique_test_root("activity");
+        let old = make_account(&base, "old_account");
+        let recent = make_account(&base, "recent_account");
+        let old_db = old.join("db_storage").join("message").join("message_0.db");
+        let recent_db = recent
+            .join("db_storage")
+            .join("message")
+            .join("message_0.db");
+        let now = SystemTime::now();
+        set_modified(&old_db, now - Duration::from_secs(3600));
+        set_modified(&recent_db, now);
+        assert_eq!(
+            newest_account_in(&base).map(|(_, path)| path),
+            Some(recent.clone())
+        );
+
+        // 反转文件 mtime：即使目录创建顺序不变，选择也应跟着消息文件走。
+        set_modified(&old_db, now + Duration::from_secs(60));
+        assert_eq!(
+            newest_account_in(&base).map(|(_, path)| path),
+            Some(old)
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn searched_locations_include_explicit_hint_first() {
+        let roots = vec![PathBuf::from("C:\\xwechat_files"), PathBuf::from("C:\\same")];
+        let locations = searched_locations_with(Some(("mcp.account_dir", "C:\\hint")), &roots);
+        assert_eq!(locations[0], PathBuf::from("C:\\hint"));
+        assert_eq!(locations.len(), 3);
+        assert_eq!(searched_locations_with(None, &roots), roots);
+        assert_eq!(
+            searched_locations_with(Some(("mcp.account_dir", "C:\\xwechat_files")), &roots).len(),
+            2
+        );
     }
 }

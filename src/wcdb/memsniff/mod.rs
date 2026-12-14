@@ -62,8 +62,7 @@ pub struct ExtractReport {
 
 pub fn extract_to_keys_file(out_path: &Path) -> Result<ExtractReport, String> {
     let started = Instant::now();
-    let account = keys::discover_account_dir()
-        .ok_or_else(|| "找不到微信账号目录，请先在 config.json 里设置 mcp.account_dir".to_string())?;
+    let account = keys::discover_account_dir()?;
     let db_dir = keys::db_storage_dir(&account);
     if !db_dir.is_dir() {
         return Err(format!("db_storage 目录不存在: {}", db_dir.display()));

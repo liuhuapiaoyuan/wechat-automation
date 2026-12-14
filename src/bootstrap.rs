@@ -67,14 +67,33 @@ pub fn ensure() -> Result<Bootstrap, String> {
 /// 配置生成在 `...\.agents\skills\...\bin\config.json`，技能更新后容易丢，
 /// 换一个入口 exe 也读不到。
 pub fn default_path() -> PathBuf {
-    if let Ok(value) = std::env::var("WECHAT_AUTOMATION_CONFIG") {
+    let env_override = std::env::var("WECHAT_AUTOMATION_CONFIG").ok();
+    let cwd = std::env::current_dir().ok();
+    let state = config::state_dir();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()));
+    default_path_from(
+        env_override.as_deref(),
+        cwd.as_deref(),
+        state.as_deref(),
+        exe_dir.as_deref(),
+    )
+}
+
+fn default_path_from(
+    env_override: Option<&str>,
+    cwd: Option<&Path>,
+    state_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> PathBuf {
+    if let Some(value) = env_override {
         let trimmed = value.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
         }
     }
-
-    if let Ok(dir) = std::env::current_dir() {
+    if let Some(dir) = cwd {
         if dir.join("Cargo.toml").is_file()
             || dir.join("run.bat").is_file()
             || dir.join("config.json.example").is_file()
@@ -82,17 +101,12 @@ pub fn default_path() -> PathBuf {
             return dir.join("config.json");
         }
     }
-
-    if let Some(dir) = config::state_dir() {
+    if let Some(dir) = state_dir {
         return dir.join("config.json");
     }
-
-    match std::env::current_exe() {
-        Ok(exe) => match exe.parent() {
-            Some(dir) => dir.join("config.json"),
-            None => PathBuf::from("config.json"),
-        },
-        Err(_) => PathBuf::from("config.json"),
+    match exe_dir {
+        Some(dir) => dir.join("config.json"),
+        None => PathBuf::from("config.json"),
     }
 }
 
@@ -268,7 +282,7 @@ pub fn run_init(args: &[String]) -> i32 {
 fn print_init_usage() {
     println!("用法: wechat-automation init [--force] [--port <端口>] [--path <路径>]");
     println!();
-    println!("生成 config.json（默认生成在当前目录，随机 32 位十六进制 token）。");
+    println!("生成 config.json（默认写到仓库根目录，否则 %LOCALAPPDATA%\\wechat-automation；随机 32 位十六进制 token）。");
     println!("  -f, --force     覆盖已存在的配置文件");
     println!("      --port N    监听端口（默认 8808）");
     println!("      --path P    配置文件路径");
@@ -338,5 +352,50 @@ mod tests {
         let loaded = config::load_from(&path).expect("load forced config");
         assert_eq!(loaded.port(), 9100);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_path_prefers_env_and_repo_then_state_dir() {
+        let base = std::env::temp_dir().join(format!(
+            "wechat-automation-bootstrap-paths-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let empty = base.join("empty");
+        std::fs::create_dir_all(&repo).expect("create repo temp dir");
+        std::fs::create_dir_all(&empty).expect("create empty temp dir");
+        std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"x\"\n")
+            .expect("write repo marker");
+        let state = base.join("state");
+        let exe = base.join("bin");
+
+        assert_eq!(
+            default_path_from(
+                Some(" C:\\override\\config.json "),
+                Some(&repo),
+                Some(&state),
+                Some(&exe)
+            ),
+            PathBuf::from("C:\\override\\config.json")
+        );
+        assert_eq!(
+            default_path_from(Some("   "), Some(&repo), Some(&state), Some(&exe)),
+            repo.join("config.json")
+        );
+        assert_eq!(
+            default_path_from(None, Some(&empty), Some(&state), Some(&exe)),
+            state.join("config.json")
+        );
+        assert_eq!(
+            default_path_from(None, Some(&empty), None, Some(&exe)),
+            exe.join("config.json")
+        );
+        assert_eq!(
+            default_path_from(None, None, None, None),
+            PathBuf::from("config.json")
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
