@@ -417,6 +417,7 @@ extern "system" {
     pub fn SetConsoleCP(cp: UINT) -> BOOL;
     pub fn GetCurrentThreadId() -> u32;
     pub fn GetLastError() -> u32;
+    pub fn GetLogicalDrives() -> u32;
     pub fn GetTickCount64() -> u64;
     pub fn GetLocalTime(time: *mut SYSTEMTIME);
     pub fn GetTempPathW(len: u32, buffer: *mut u16) -> u32;
@@ -1330,52 +1331,69 @@ pub fn is_window_visible(hwnd: HWND) -> bool {
     hwnd != 0 && unsafe { IsWindowVisible(hwnd) != 0 }
 }
 
-/// Locates the WeChat main window without UI Automation (WeChat 4.x with an
-/// empty accessibility tree still exposes a normal top-level window).
+/// 所有顶层窗口句柄（EnumWindows 顺序）。纯 Win32，不碰 UI Automation，
+/// 因此桌面控件树再大/有挂起窗口也不会把调用方拖死。
+pub fn top_level_windows() -> Vec<HWND> {
+    let mut list: Vec<HWND> = Vec::new();
+    let ptr = &mut list as *mut Vec<HWND> as isize;
+    unsafe {
+        EnumWindows(Some(enum_window_handles_cb), ptr);
+    }
+    list
+}
+
+unsafe extern "system" fn enum_window_handles_cb(hwnd: HWND, lparam: isize) -> BOOL {
+    let out = &mut *(lparam as *mut Vec<HWND>);
+    out.push(hwnd);
+    TRUE
+}
+
+/// 按「更像是微信主窗口」排序的候选顶层窗口句柄。
 ///
-/// Priority: Qt window titled 微信 (WeChat 4.x) -> WeChatMainWndForPC (3.x) ->
-/// any visible window titled 微信.
-pub fn find_wechat_window() -> Option<HWND> {
+/// 调用方（`uia::wechat_window_element`）直接用每个句柄 `Element::from_handle`，
+/// 不再从桌面根元素 `FindFirst` —— 那会逐个读所有顶层窗口的属性，在别的机器上
+/// 实测会卡死（`wechat_status` 首屏停在 UIA 探测）。
+pub fn wechat_window_candidates() -> Vec<HWND> {
     let mut list: Vec<WindowEntry> = Vec::new();
     let ptr = &mut list as *mut Vec<WindowEntry> as isize;
     unsafe {
         EnumWindows(Some(enum_windows_cb), ptr);
     }
-    // 先找可见窗口。
+    let mut ranked: Vec<(u8, HWND)> = Vec::new();
     for entry in &list {
-        if entry.visible && entry.class.starts_with("Qt") && entry.title == "微信" {
-            return Some(entry.hwnd);
+        let is_legacy_class =
+            entry.class == "WeChatMainWndForPC" || entry.class == "mmui::MainWindow";
+        let rank = if entry.visible && entry.class.starts_with("Qt") && entry.title == "微信" {
+            6
+        } else if entry.visible && is_legacy_class {
+            5
+        } else if entry.visible && entry.title == "微信" {
+            4
+        } else if entry.class.starts_with("Qt") && entry.title == "微信" {
+            // 被最小化到托盘 / 被隐藏的主窗口：调用方会用 ShowWindow 唤醒它。
+            // 注意 Qt51514QWindowToolSaveBits 之类的隐藏辅助窗口标题是 "Weixin"
+            // 而不是 "微信"，所以这里不会误选。
+            3
+        } else if is_legacy_class {
+            2
+        } else if entry.title == "微信" && !entry.class.starts_with("Qt") {
+            1
+        } else {
+            0
+        };
+        if rank > 0 {
+            ranked.push((rank, entry.hwnd));
         }
     }
-    for entry in &list {
-        if entry.visible && entry.class == "WeChatMainWndForPC" {
-            return Some(entry.hwnd);
-        }
-    }
-    for entry in &list {
-        if entry.visible && entry.title == "微信" {
-            return Some(entry.hwnd);
-        }
-    }
-    // 再接受被最小化到托盘 / 被隐藏的主窗口：调用方会用 ShowWindow 唤醒它。
-    // 注意 Qt51514QWindowToolSaveBits 之类的隐藏辅助窗口标题是 "Weixin" 而不是
-    // "微信"，所以这里不会误选。
-    for entry in &list {
-        if entry.class.starts_with("Qt") && entry.title == "微信" {
-            return Some(entry.hwnd);
-        }
-    }
-    for entry in &list {
-        if entry.class == "WeChatMainWndForPC" {
-            return Some(entry.hwnd);
-        }
-    }
-    for entry in &list {
-        if entry.title == "微信" && !entry.class.starts_with("Qt") {
-            return Some(entry.hwnd);
-        }
-    }
-    None
+    // 稳定排序：同一优先档保持 EnumWindows 的枚举顺序，和旧实现一致。
+    ranked.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+    ranked.into_iter().map(|(_, hwnd)| hwnd).collect()
+}
+
+/// Locates the WeChat main window without UI Automation (WeChat 4.x with an
+/// empty accessibility tree still exposes a normal top-level window).
+pub fn find_wechat_window() -> Option<HWND> {
+    wechat_window_candidates().into_iter().next()
 }
 
 /// Clicks at the current cursor position (the caller moves the cursor first).

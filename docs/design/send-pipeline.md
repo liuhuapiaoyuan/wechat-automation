@@ -33,13 +33,14 @@ POST /  {action, to[], content}     （HTTP，只入队）
 - 宿主给了 `point` → 直接 `visual` 并点该坐标
 
 `probe_uia()` 的结果会体现在 `wechat_status` 的 `wechat.uia_usable` / `uia_elements` 上，排障时先看这两个字段。
+`probe_uia()` 用 `Element::wechat_window()` 直接绑定微信 HWND（`EnumWindows` → `ElementFromHandle`），不从桌面根元素 `FindFirst`；旧实现遍历桌面树在部分机器上会阻塞 `wechat_status`。
 
 ## 3. UIA 后端
 
 ### 3.1 步骤
 
 ```text
-1. 找主窗口        mmui::MainWindow → WeChatMainWndForPC → Name=="微信"
+1. 找主窗口        Win32 EnumWindows 找微信 HWND → ElementFromHandle（mmui::MainWindow → WeChatMainWndForPC → Name=="微信"）
                    找不到先 Ctrl+Alt+W 唤醒一次，再找不到 → WECHAT_WINDOW_NOT_FOUND
 2. 找搜索框        EditControl / AutomationId=search_field / Name=="搜索"
                    找不到 → SEARCH_BOX_NOT_FOUND
@@ -120,6 +121,8 @@ OCR 出来的搜索结果里混着很多不该点的行。按分区标题切分�
 | 搜索框回显（就是输入的那行） | ❌ 排除 |
 | 功能 / 聊天记录 / 收藏 | ❌ 排除（点了会进设置或消息搜索） |
 | 搜索网络结果 / 网页建议 | ❌ 排除（点了会开浏览器） |
+
+分区按**出现顺序**动态归属：微信 4.2 会把「搜索网络结果」放在顶部，看到它只切到 Web 分区，后面出现本地分区标题（最常用 / 联系人 / 群聊）仍要切回来——不能把它当成「后面全部无效」的终止边界。内置 OCR 可能逐字加空格（「王 书 达」），分区标题、噪声行、打分统一按 `ocr::normalize` 去空白/标点后再比较。
 
 ### 5.2 再决定
 

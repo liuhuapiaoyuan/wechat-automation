@@ -11,9 +11,10 @@
 1. 环境变量 `WECHAT_AUTOMATION_CONFIG` 指向的文件；
 2. **可执行文件所在目录**的 `config.json`；
 3. 从 exe 目录向上最多三级的父目录，各取一次 `config.json`（覆盖 `target\debug` / `target\release` 运行时找到仓库根配置）；
-4. 最后才是**当前工作目录**的 `./config.json`。
+4. 用户级 `%LOCALAPPDATA%\wechat-automation\config.json`（全局安装 / 只装技能目录时也能读到）；
+5. 最后才是**当前工作目录**的 `./config.json`。
 
-这样在仓库根、`target\release`、任意目录下运行时都能找到同一份配置，且不会「从一个无关目录启动却读到别的配置」。日志写在**实际加载的那份配置**旁边。
+这样在仓库根、`target\release`、技能目录（`~\.agents\skills\wechat-automation\bin`）以及任意工作目录下运行时都能找到同一份配置，不会因为 exe 旁边没有 `config.json` 就回落默认值。日志写在**实际加载的那份配置**旁边。
 
 ## 服务与队列
 
@@ -74,7 +75,7 @@
 | `mcp.send.lock_timeout_ms` | int | `30000` | 等发送锁的毫秒数，超时返回 `BUSY` |
 | `mcp.db.auto_extract` | bool | `true` | 读工具首次调用若无密钥，是否自动提取一次 |
 | `mcp.db_keys_file` | string | `""` | 密钥文件路径。空 = `WECHAT_DB_KEYS` → `%LOCALAPPDATA%\wechat-automation\db_keys.json` |
-| `mcp.account_dir` | string | `""` | 指定微信数据目录（多账号），空 = 自动按最近登录账号发现 |
+| `mcp.account_dir` | string | `""` | 指定微信数据目录（多账号）。可写账号目录本身，也可写上级 `xwechat_files`；空 = 自动发现：`%USERPROFILE%\xwechat_files`、`Documents\xwechat_files`、注册表 `FileSavePath`、各逻辑盘根，多个账号取最近修改的 |
 
 ## 环境变量一览
 
@@ -82,6 +83,7 @@
 | --- | --- |
 | `WECHAT_AUTOMATION_CONFIG` | 指定配置文件 |
 | `WECHAT_DB_KEYS` | 指定本地库密钥文件 |
+| `WECHAT_ACCOUNT_DIR` | 指定微信账号数据目录（账号目录本身或 `xwechat_files` 父目录） |
 | `WECHAT_AUTOMATION_OCR_BUNDLE` | 指定 OCR 离线包目录 |
 | `WECHAT_AUTOMATION_LLM_*` | 覆盖 `llm` 段 |
 | `WECHAT_FFMPEG` | 指定 ffmpeg 路径（wxgf 解码用） |
@@ -103,7 +105,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `%LOCALAPPDATA%\wechat-automation\config.json` | `install.ps1 -Global` 后的配置位置 |
+| `%LOCALAPPDATA%\wechat-automation\config.json` | 用户级配置：全局安装位置，也是技能独立安装时查找配置的兜底位置与 `init`/`serve` 的默认生成位置（当前目录不是仓库时） |
 | `%LOCALAPPDATA%\wechat-automation\db_keys.json` | 本地库密钥（只在本机、仅当前用户可读） |
 | `%LOCALAPPDATA%\wechat-automation\db_cache\` | 解密副本（SQLite），可随时删除，会重建 |
 | `%LOCALAPPDATA%\wechat-automation\shots\` | 截图历史，保留最近 20 张 |

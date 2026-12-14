@@ -7,7 +7,7 @@ serve      启动 HTTP API 服务（默认）
 send       命令行发送（文本 / 图片 / 文件）
 mcp        以 MCP 服务器运行（stdio）
 screenshot 截取微信窗口存 PNG，交给宿主的多模态模型定位
-doctor     只读诊断：UIA 根元素、窗口、控件树
+doctor     只读诊断：窗口句柄、UIA 后代数、控件树
 ocr        OCR 识别微信窗口 / 图片文字（调参与排障）
 bundle     生成微信 OCR 离线包
 keys       从微信进程只读提取本地库密钥
@@ -94,14 +94,14 @@ wechat-automation.exe screenshot --json               :: JSON：path / width / h
 ## doctor
 
 ```bat
-wechat-automation.exe doctor                  :: 环境概览、UIA 根元素、顶层窗口
+wechat-automation.exe doctor                  :: 环境概览、窗口句柄、UIA 后代数
 wechat-automation.exe doctor windows          :: 顶层窗口列表
-wechat-automation.exe doctor counts           :: 每个顶层窗口的原生后代数量
+wechat-automation.exe doctor counts           :: 微信候选窗口的原生后代数量
 wechat-automation.exe doctor wx 6 800         :: 输出微信窗口的 UIA 子树（深度 6 / 节点上限 800）
 wechat-automation.exe doctor win 微信 4 200   :: 按名称或类名子串定位窗口，再输出子树
 ```
 
-`doctor` **只读**：不点击、不输入、不改变微信状态，可以随时在出问题的机器上跑。找不到控件时先看它。
+`doctor` **只读**：不点击、不输入、不改变微信状态，可以随时在出问题的机器上跑。找不到控件时先看它。`doctor` 与 `wechat_status` 的 UIA 探测都先用 Win32 `EnumWindows` 找窗口句柄，再 `ElementFromHandle` 绑定（不从桌面根元素遍历，旧版在部分机器上会阻塞）。
 
 判读要点：
 
@@ -166,7 +166,7 @@ wechat-automation.exe init --force         :: 覆盖（token 会变）
 wechat-automation.exe init --path D:\cfg\config.json
 ```
 
-默认写到「仓库根目录」（当前目录有 `Cargo.toml` / `run.bat` / `config.json.example` 时），否则写到 exe 目录。已有配置不会被静默覆盖：不加 `--force` 只打印当前 token 和修改提示。
+默认写到「仓库根目录」（当前目录有 `Cargo.toml` / `run.bat` / `config.json.example` 时）；否则写到 `%LOCALAPPDATA%\wechat-automation\config.json`，无法确定该目录时才退回 exe 目录。已有配置不会被静默覆盖：不加 `--force` 只打印当前 token 和修改提示。
 
 ## version
 

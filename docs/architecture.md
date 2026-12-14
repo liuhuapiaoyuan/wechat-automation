@@ -52,6 +52,7 @@
 | 带 `point` 的 `visual` | OCR 也认不出名字（特殊字体/缩放/皮肤） | 7–10 s | 依赖宿主的多模态看图 |
 
 `auto` 会先 `probe_uia()` 探一次再选路，不会白跑一遍必然失败的 UIA。
+`probe_uia()` 先用 Win32 `EnumWindows` 找到微信 HWND，再 `ElementFromHandle` 只绑定该窗口；不再用桌面根元素 `FindFirst` 遍历所有顶层窗口（某些机器上会阻塞 `wechat_status`）。
 
 无论走哪条，发送前都会核对「当前会话标题 == 目标名称」，不一致就 `TARGET_VERIFY_FAILED` / `TARGET_MISMATCH_ABORT`。细节见 [design/send-pipeline.md](design/send-pipeline.md)。
 
@@ -95,7 +96,7 @@ src/
 ├─ queue.rs         消息队列：Mutex+Condvar、后台 worker、sticky 会话、间隔限速
 ├─ cli.rs           send 子命令：参数、API/直连自动选路、JSON 输出、退出码
 ├─ monitor.rs       掉线守护：探窗口 → 连续失败 → WPush 告警
-├─ config.rs        配置结构、默认值、四段查找顺序
+├─ config.rs        配置结构、默认值、五段查找顺序（含 %LOCALAPPDATA% 用户级配置）
 ├─ bootstrap.rs     init 子命令 / 首次启动自动生成配置（随机 token）
 │
 ├─ send/            发送领域层
@@ -134,7 +135,7 @@ src/
 ├─ json.rs           手写 JSON（Flask jsonify 兼容的转义与键序）
 ├─ llm.rs            OpenAI 兼容接口：只在候选歧义时挑一个
 ├─ bundle.rs         生成微信 OCR 离线包（16 个文件、约 55 MB）
-├─ doctor.rs         只读诊断：UIA 根元素、窗口、后代数、子树
+├─ doctor.rs         只读诊断：窗口句柄、UIA 后代数、控件子树
 ├─ log.rs / util.rs / md5.rs / win.rs / winrt.rs
 ```
 

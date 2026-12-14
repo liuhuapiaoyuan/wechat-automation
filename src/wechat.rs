@@ -184,7 +184,10 @@ impl Controller {
             Ok(Ok(path)) => (SendResult::ok("本地文件路径有效"), Some(path)),
             Ok(Err(failure)) => (failure, None),
             Err(payload) => {
-                let message = format!("解析本地文件路径异常: {}", util::panic_message(payload.as_ref()));
+                let message = format!(
+                    "解析本地文件路径异常: {}",
+                    util::panic_message(payload.as_ref())
+                );
                 log_error!(TARGET, "{}", message);
                 (SendResult::fail("LOCAL_FILE_PATH_ERROR", message), None)
             }
@@ -192,21 +195,7 @@ impl Controller {
     }
 
     fn find_main_window(&mut self) -> Option<Element> {
-        let root = Element::root().ok()?;
-        let spec = Spec::new()
-            .control_type(WINDOW_TYPE)
-            .class_name("mmui::MainWindow");
-        if let Some(found) = root.find_first(&spec, 1) {
-            return Some(found);
-        }
-        let spec = Spec::new()
-            .control_type(WINDOW_TYPE)
-            .class_name("WeChatMainWndForPC");
-        if let Some(found) = root.find_first(&spec, 1) {
-            return Some(found);
-        }
-        let spec = Spec::new().control_type(WINDOW_TYPE).name("微信");
-        root.find_first(&spec, 1)
+        Element::wechat_window()
     }
 
     /// Look the WeChat window up, waking it with Ctrl+Alt+W when necessary.
@@ -401,7 +390,10 @@ impl Controller {
         match attempt {
             Ok(result) => result,
             Err(payload) => {
-                let message = format!("从会话列表激活失败: {}", util::panic_message(payload.as_ref()));
+                let message = format!(
+                    "从会话列表激活失败: {}",
+                    util::panic_message(payload.as_ref())
+                );
                 log_debug!(TARGET, "{}", message);
                 SendResult::fail("SESSION_ACTIVATE_ERROR", message)
             }
@@ -548,9 +540,6 @@ impl Controller {
         }
 
         // The popover lives inside the window in 4.x, or as a top level window.
-        let popover_spec = Spec::new()
-            .class_name("mmui::SearchContentPopover")
-            .control_type(WINDOW_TYPE);
         let mut popover: Option<Element> = wx.find_first(
             &Spec::new()
                 .class_name("mmui::SearchContentPopover")
@@ -561,9 +550,16 @@ impl Controller {
             popover = wx.find_first(&Spec::new().class_name("mmui::SearchContentPopover"), 2);
         }
         if popover.is_none() {
-            popover = Element::root()
-                .ok()
-                .and_then(|root| root.find_first(&popover_spec, u32::MAX));
+            // 有些版本里搜索浮层是独立的顶层窗口；用 Win32 枚举句柄再绑定，
+            // 不要从桌面根元素 FindFirst（那会遍历整棵桌面树，可能阻塞）。
+            for hwnd in win::top_level_windows() {
+                if win::window_class_name(hwnd) == "mmui::SearchContentPopover" {
+                    if let Ok(element) = Element::from_handle(hwnd) {
+                        popover = Some(element);
+                        break;
+                    }
+                }
+            }
         }
 
         let allowed = ["最常使用", "联系人", "群聊", "功能", "服务号"];
@@ -773,7 +769,10 @@ impl Controller {
         match result {
             Ok(value) => value,
             Err(payload) => {
-                let message = format!("发送文本消息异常: {}", util::panic_message(payload.as_ref()));
+                let message = format!(
+                    "发送文本消息异常: {}",
+                    util::panic_message(payload.as_ref())
+                );
                 log_error!(TARGET, "{}", message);
                 SendResult::fail("SEND_TEXT_ERROR", message)
             }
@@ -1114,7 +1113,10 @@ impl Controller {
         match result {
             Ok(value) => value,
             Err(payload) => {
-                let message = format!("发送本地文件异常: {}", util::panic_message(payload.as_ref()));
+                let message = format!(
+                    "发送本地文件异常: {}",
+                    util::panic_message(payload.as_ref())
+                );
                 log_error!(TARGET, "{}", message);
                 SendResult::fail("SEND_FILE_ERROR", message)
             }

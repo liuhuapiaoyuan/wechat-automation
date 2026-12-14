@@ -18,6 +18,23 @@ pub fn expand_vars(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0usize;
     while i < chars.len() {
+        // Windows 注册表 / 配置文件里常见 %USERPROFILE% 写法；与 $VAR 一样展开。
+        if chars[i] == '%' && i + 2 < chars.len() {
+            if let Some(close) = chars[i + 1..].iter().position(|c| *c == '%') {
+                let name: String = chars[i + 1..i + 1 + close].iter().collect();
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '(' || c == ')')
+                {
+                    if let Ok(value) = std::env::var(&name) {
+                        out.push_str(&value);
+                        i = i + close + 2;
+                        continue;
+                    }
+                }
+            }
+        }
         if chars[i] == '$' && i + 1 < chars.len() {
             if chars[i + 1] == '{' {
                 if let Some(close) = chars[i + 2..].iter().position(|c| *c == '}') {
@@ -170,10 +187,8 @@ fn local_offset_seconds() -> i64 {
         .unwrap_or(0);
     let st = crate::win::local_time();
     let days = days_from_civil(st.year as i64, st.month as i64, st.day as i64);
-    let local = days * 86_400
-        + (st.hour as i64) * 3600
-        + (st.minute as i64) * 60
-        + st.second as i64;
+    let local =
+        days * 86_400 + (st.hour as i64) * 3600 + (st.minute as i64) * 60 + st.second as i64;
     local - now
 }
 
@@ -224,7 +239,11 @@ mod time_tests {
     fn formats_epoch_like_ctime() {
         // 1970-01-01 00:00:00 UTC 在东八区是 08:00:00。
         let text = format_timestamp(0);
-        assert!(text == "1970-01-01 08:00:00" || text == "1970-01-01 00:00:00", "实际 {}", text);
+        assert!(
+            text == "1970-01-01 08:00:00" || text == "1970-01-01 00:00:00",
+            "实际 {}",
+            text
+        );
     }
 
     #[test]
@@ -243,5 +262,16 @@ mod time_tests {
         assert_eq!(panic_message(owned.as_ref()), "坏了");
         let other: Box<dyn std::any::Any + Send> = Box::new(42u8);
         assert_eq!(panic_message(other.as_ref()), "未知错误");
+    }
+
+    #[test]
+    fn expand_vars_supports_windows_percent_syntax() {
+        let key = format!("WECHAT_AUTOMATION_PERCENT_TEST_{}", std::process::id());
+        std::env::set_var(&key, "C:\\Users\\tester");
+        let expanded = expand_vars(&format!("%{}%\\xwechat_files", key));
+        std::env::remove_var(&key);
+        assert_eq!(expanded, "C:\\Users\\tester\\xwechat_files");
+        // 未知或不成对的百分号原样保留。
+        assert_eq!(expand_vars("100% done"), "100% done");
     }
 }

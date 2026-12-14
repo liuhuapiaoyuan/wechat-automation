@@ -231,6 +231,7 @@ fn section_header(text: &str) -> Option<Section> {
         ("搜索网络", Section::Web),
         ("网络查找", Section::Web),
         ("最常用", Section::MostUsed),
+        ("最常使用", Section::MostUsed),
         ("常用", Section::MostUsed),
         ("群聊", Section::Group),
         ("联系人", Section::Contact),
@@ -315,30 +316,36 @@ fn is_noise_line(text: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    if trimmed.contains("查看全部") {
+    // 内置 OCR 偶尔逐字加空格（「查 看 全 部」）；先去掉全部空白，再判噪点。
+    // 注意只 remove 空白、不去标点，后面还要靠省略号/方括号判形态。
+    let compact: String = trimmed.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if compact.is_empty() {
         return true;
     }
-    if trimmed.starts_with('共') && trimmed.contains('条') {
+    if compact.contains("查看全部") {
         return true;
     }
-    if trimmed.starts_with('【') || trimmed.starts_with('[') {
+    if compact.starts_with('共') && compact.contains('条') {
         return true;
     }
-    if trimmed.ends_with("...") || trimmed.ends_with('…') {
+    if compact.starts_with('【') || compact.starts_with('[') {
         return true;
     }
-    if trimmed.contains("没有找到") || trimmed.contains("无搜索结果") {
+    if compact.ends_with("...") || compact.ends_with('…') {
+        return true;
+    }
+    if compact.contains("没有找到") || compact.contains("无搜索结果") {
         return true;
     }
     // 纯时间/日期行（11/21、15:30、2024-11-21）不是会话名。
-    if trimmed.chars().any(|ch| ch.is_ascii_digit())
-        && trimmed
+    if compact.chars().any(|ch| ch.is_ascii_digit())
+        && compact
             .chars()
             .all(|ch| ch.is_ascii_digit() || matches!(ch, '/' | ':' | '-' | '.'))
     {
         return true;
     }
-    !trimmed.chars().any(|ch| ch.is_alphanumeric())
+    !compact.chars().any(|ch| ch.is_alphanumeric())
 }
 
 /// 搜索框回显 / 网页建议行。
@@ -398,7 +405,7 @@ fn short_panel_line(normalized: &str) -> bool {
 /// 有搜索结果时才会出现的锚点（「查看全部(N)」「没有找到」「最常用」标题、
 /// 群聊行的「包含:关键词」副标题）。
 fn panel_results_marker(normalized: &str) -> bool {
-    const MARKERS: [&str; 3] = ["最常用", "查看全部", "没有找到"];
+    const MARKERS: [&str; 4] = ["最常用", "最常使用", "查看全部", "没有找到"];
     if !short_panel_line(normalized) {
         return false;
     }
@@ -495,18 +502,9 @@ fn parse_candidates(
     });
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut section = Section::Unknown;
-    let mut web_boundary: Option<f32> = None;
     for line in lines {
-        if let Some(boundary) = web_boundary {
-            if line.bounds.y > boundary {
-                continue;
-            }
-        }
         if let Some(header) = section_header(&line.text) {
             section = header;
-            if header == Section::Web {
-                web_boundary = Some(line.bounds.y);
-            }
             continue;
         }
         if !section.is_candidate_section() {
@@ -1316,8 +1314,12 @@ mod tests {
     fn section_header_recognizes_groups_and_web() {
         assert_eq!(section_header("群聊"), Some(Section::Group));
         assert_eq!(section_header("最常用"), Some(Section::MostUsed));
+        assert_eq!(section_header("最常使用"), Some(Section::MostUsed));
         assert_eq!(section_header("聊天记录:"), Some(Section::ChatRecord));
         assert_eq!(section_header("六 搜索网络结果"), Some(Section::Web));
+        // 内置 OCR 逐字加空格后，分区标题仍要能识别。
+        assert_eq!(section_header("搜 索 网 络 结 果"), Some(Section::Web));
+        assert_eq!(section_header("联 系 人"), Some(Section::Contact));
         assert_eq!(section_header("公众号"), Some(Section::Other));
         // 「功能」分组里是文件传输助手等功能入口，点开就是会话，必须可选中。
         assert_eq!(section_header("功能"), Some(Section::Function));
@@ -1352,8 +1354,11 @@ mod tests {
         assert!(is_noise_line("没有找到相关的聊天记录"));
         assert!(is_noise_line("11/21"));
         assert!(is_noise_line("15:30"));
+        assert!(is_noise_line("1 5 : 3 0"));
+        assert!(is_noise_line("查 看 全 部 (47)"));
         assert!(!is_noise_line("双源-ERP/WMS开发"));
         assert!(!is_noise_line("陈伟鹏"));
+        assert!(!is_noise_line("王 书 达"));
     }
 
     #[test]
@@ -1440,6 +1445,59 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].section, Section::Unknown);
         assert_eq!(candidates[0].score, 1.0);
+    }
+
+    #[test]
+    fn parse_candidates_survives_web_header_on_top_and_spaced_ocr() {
+        // 微信 4.2 把「搜索网络结果」放在顶部，后面才是本地分区；旧的 web_boundary
+        // 一旦见到这个标题就截断后续所有行，导致本地目标被过滤。同时内置 OCR 会
+        // 逐字加空格，标题和候选文本都要按归一化后的文本判断。
+        let width = 1066.0;
+        let lines = vec![
+            ocr_line("搜 索 网 络 结 果", 128.8, 70.0, 160.0),
+            ocr_line("Q 王 书 达", 128.8, 100.0, 120.0),
+            ocr_line("联 系 人", 128.8, 140.0, 40.0),
+            ocr_line("王 书 达", 173.2, 180.0, 100.0),
+            ocr_line("文 件 传 输 助 手", 173.2, 216.0, 100.0),
+        ];
+        let text = crate::ocr::OcrText {
+            text: String::new(),
+            lines,
+        };
+        let candidates = parse_candidates(
+            &text,
+            1.0,
+            SEARCH_ROW_LEFT * width,
+            SEARCH_ROW_RIGHT * width,
+            &ocr::normalize("王书达"),
+        );
+        assert_eq!(candidates.len(), 2, "{:?}", candidates);
+        assert_eq!(candidates[0].normalized, "王书达");
+        assert_eq!(candidates[0].section, Section::Contact);
+        assert_eq!(candidates[0].score, 1.0);
+        // 同一行 OCR 的空格不应破坏匹配：王书达应排在“文件传输助手”之前。
+        assert_eq!(candidates[1].normalized, "文件传输助手");
+    }
+
+    #[test]
+    fn parse_candidates_still_drops_web_rows_under_web_section() {
+        let width = 1066.0;
+        let lines = vec![
+            ocr_line("搜索网络结果", 128.8, 70.0, 160.0),
+            ocr_line("王书达 - 微信搜索", 173.2, 100.0, 160.0),
+        ];
+        let text = crate::ocr::OcrText {
+            text: String::new(),
+            lines,
+        };
+        let candidates = parse_candidates(
+            &text,
+            1.0,
+            SEARCH_ROW_LEFT * width,
+            SEARCH_ROW_RIGHT * width,
+            "王书达",
+        );
+        assert!(candidates.is_empty(), "{:?}", candidates);
     }
 
     fn candidate(text: &str, section: Section, score: f64, y: f32) -> Candidate {

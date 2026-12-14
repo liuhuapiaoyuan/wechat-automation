@@ -25,11 +25,7 @@ pub(super) fn open_store() -> Result<Store, ToolOutcome> {
                 return Err(db_failure(err));
             }
             let path = crate::wcdb::keys::keys_file_path();
-            log_info!(
-                "mcp",
-                "本地库密钥缺失，自动提取一次 -> {}",
-                path.display()
-            );
+            log_info!("mcp", "本地库密钥缺失，自动提取一次 -> {}", path.display());
             match crate::wcdb::memsniff::extract_to_keys_file(&path) {
                 Ok(report) => {
                     log_info!(
@@ -78,18 +74,24 @@ pub(super) fn db_health() -> Json {
                 ("decrypted_shards", Json::Int(cached)),
             ])
         }
-        Err(err) => Json::obj(vec![
-            ("available", Json::Bool(false)),
-            ("error", Json::str_of(err.to_string())),
-            (
-                "hint",
-                Json::str_of(
-                    "读库能力需要库密钥：先打开并登录微信，再调用 wechat_extract_keys；\
-                     也可运行 `wechat-automation keys`，或把 all_keys.json 放到 \
-                     %LOCALAPPDATA%\\wechat-automation\\db_keys.json，\
-                     或在 config.json 里配置 mcp.db_keys_file",
-                ),
-            ),
-        ]),
+        Err(err) => {
+            let searched: Vec<Json> = crate::wcdb::keys::candidate_roots()
+                .iter()
+                .map(|path| Json::str_of(path.display().to_string()))
+                .collect();
+            let hint = err.hint().unwrap_or(
+                "读库能力需要库密钥：先打开并登录微信，再调用 wechat_extract_keys；\
+                 也可运行 `wechat-automation keys`，或把 all_keys.json 放到 \
+                 %LOCALAPPDATA%\\wechat-automation\\db_keys.json，\
+                 或在 config.json 里配置 mcp.db_keys_file",
+            );
+            Json::obj(vec![
+                ("available", Json::Bool(false)),
+                ("error_code", Json::str_of(err.code())),
+                ("error", Json::str_of(err.to_string())),
+                ("hint", Json::str_of(hint)),
+                ("searched_roots", Json::Arr(searched)),
+            ])
+        }
     }
 }

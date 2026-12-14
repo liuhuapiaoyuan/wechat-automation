@@ -4,11 +4,13 @@
 
 ```bat
 wechat-automation.exe doctor            :: 窗口 + UIA 概况 + OCR 引擎
-wechat-automation.exe doctor counts     :: 每个顶层窗口的原生后代数量
+wechat-automation.exe doctor counts     :: 微信候选窗口的原生后代数量
 wechat-automation.exe doctor windows    :: 顶层窗口列表（确认微信到底在不在）
 ```
 
 `doctor` 只读，随时可以跑，不会打断微信。
+
+`doctor` 和 `wechat_status` 的 UIA 探测都先用 Win32 `EnumWindows` 找到微信 HWND，再 `ElementFromHandle` 只绑定这个窗口；不会从桌面根元素遍历（旧版在部分机器上会阻塞，`status` 表现为卡死）。
 
 判读：
 
@@ -42,10 +44,12 @@ wechat-automation.exe doctor windows    :: 顶层窗口列表（确认微信到�
 | 症状 | 处理 |
 | --- | --- |
 | `uia_usable=false`、`counts` 只有 2 个节点 | 微信 4.x 空 UIA 树：设置 → 辅助功能 → 讲述人，开一下再关，激活辅助功能；或直接用视觉模式（默认自动） |
+| `wechat_status` 很慢 / 卡住 | 旧版 UIA 探测会从桌面根元素遍历所有顶层窗口，在别的机器上实测会阻塞；已改为 HWND 直达。升级到最新 exe 即可；还慢就用 `doctor windows` 看窗口状态 |
 | 微信在托盘 / 最小化 | 视觉模式会自动 `ShowWindow(SW_RESTORE)`；UIA 模式建议先手动还原 |
 | 首次读很慢（~10 s） | 正常：提取密钥 + 解密。之后走缓存；`keys` 可手动刷新 |
 | 发送总在「切换前台」失败 | 有程序抢焦点（全屏游戏、输入法候选框）；关掉再试 |
 | 视觉发送报 `CONTACT_NOT_FOUND`，候选全是当前会话列表 | 搜索面板没展开，候选是从会话列表里读的。新版会先确认面板真的展开（三态判据）再粘贴、并重试 3 次；连续失败说明窗口被拖得太窄（顶部那行文字识别不到），把窗口拉到 900 px 以上再试 |
+| 视觉模式报 `CONTACT_NOT_FOUND`，候选为空或只剩网页 | 微信 4.2 把「搜索网络结果」放在结果列表顶部；旧版把它当终止边界，后面的本地目标行会被全部过滤，内置 OCR 逐字加空格也会造成噪声过滤误判。新版按分区出现顺序动态解析，并对标题/噪声/打分统一去空白归一化；升级 exe 后重试 |
 | 视觉发送报 `SEARCH_BOX_NOT_FOUND` | 两种情况：窗口尺寸拿不到（还原窗口后重试）；或顶部 OCR 找不到搜索框文字 / 点了搜索框但面板 3 次都没进入 `Home`/`Results`（日志里有每轮 OCR 到的文字）。**新版绝不会在面板没确认时粘贴**，所以这个错误意味着「名字没被粘进聊天输入框」，可以放心重试。常见于窗口刚被切到前台、界面还在重绘 |
 | 明明有搜索词，OCR 却只看到灰色「搜索」 | 正常现象：微信 4.x 的搜索框回显时有时无（同一个窗口时好时坏）。判断关键词有没有进去要看结果面板（`最常用`/`查看全部`/`没有找到`/带冒号的 `包含:`），不要看输入框——用输入框判会在「目标恰好是当前聊天」时因为标题栏混进来而假通过 |
 | 真发偶发 `INPUT_NOT_CONFIRMED`，重跑就好 | 粘贴偶发落空（窗口刚切前台、点输入框那一下被系统吞掉），不是配置问题：新版会自己重新聚焦再粘，最多 3 次才报错。频繁出现时先查有没有别的自动化在抢微信焦点（例如 `state\watch.log` 里的常驻 watcher），并让微信保持在前台 |
@@ -57,7 +61,7 @@ wechat-automation.exe doctor windows    :: 顶层窗口列表（确认微信到�
 | 读到的消息正文为空 | 可能是 zstd 解压失败，结果里带 `text_error`；不要据此编造内容 |
 | 图片取不到，报 `ATTACHMENT_MISSING` | 本机没下载过该附件，在微信里点开一次即可 |
 | 图片取不到，报 `IMAGE_KEY_UNAVAILABLE` | 推不出该账号图片密钥；在微信里点开一次图片，或设 `WECHAT_IMAGE_CODE` |
-| 配置改了没生效 | 检查是否读的另一份配置：查找顺序 `WECHAT_AUTOMATION_CONFIG` → exe 目录 → 上三级 → cwd |
+| 配置改了没生效 | 检查是否读的另一份配置：查找顺序 `WECHAT_AUTOMATION_CONFIG` → exe 目录 → 上三级 → `%LOCALAPPDATA%\wechat-automation\config.json` → cwd；`wechat_status.config.path` 显示实际命中的文件 |
 
 ## 4. 发送错误码
 
@@ -101,7 +105,7 @@ wechat-automation.exe doctor windows    :: 顶层窗口列表（确认微信到�
 | 代码 | 含义 | 处理 |
 | --- | --- | --- |
 | `DB_KEYS_MISSING` | 还没有本地库密钥 | 首次读会自动提取；反复失败说明微信未登录或被拦截，跑 `keys` 看报错 |
-| `DB_NOT_FOUND` / `DB_UNAVAILABLE` | 找不到 / 打不开微信 4.x 数据目录 | 确认是微信 4.x、已登录；`status` 看 `local_db.account_dir` |
+| `DB_NOT_FOUND` / `DB_UNAVAILABLE` | 找不到 / 打不开微信 4.x 数据目录 | 确认是微信 4.x、已登录；`status` 看 `local_db.account_dir`；找不到目录时 `local_db.searched_roots` 列出找过的所有位置。新版自动找 `%USERPROFILE%\xwechat_files`（旧版漏了这里）、Documents、注册表 `FileSavePath`、各逻辑盘根；也可在 config 设 `mcp.account_dir` 或环境变量 `WECHAT_ACCOUNT_DIR`（账号目录本身或上级 `xwechat_files` 都行） |
 | `SQLITE_DLL_MISSING` | 系统缺 `winsqlite3.dll` | 极老/精简系统；读能力不可用，发送不受影响 |
 | `KEYS_EXTRACT_FAILED` | 密钥提取失败 | 微信改结构或被拦截；可手动指定密钥文件 |
 | `ATTACHMENT_MISSING` | 附件没下载到本机 | 在微信里点开一次 |

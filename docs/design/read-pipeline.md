@@ -129,7 +129,7 @@
 
 ## 10. 多账号
 
-`xwechat_files/<wxid_hash>/db_storage` 可能有多个账号目录。默认选最近修改的活跃账号；多账号场景用 `mcp.account_dir` 显式指定。
+`xwechat_files/<wxid_hash>/db_storage` 可能有多个账号目录。默认选最近修改的活跃账号；多账号场景用 `mcp.account_dir` 显式指定（可写账号目录本身或上级 `xwechat_files`，也可用 `WECHAT_ACCOUNT_DIR`）。自动发现覆盖 `%USERPROFILE%\xwechat_files`、Documents 下的 `xwechat_files` / `WeChat Files`、OneDrive Documents、注册表 `FileSavePath` 与所有逻辑盘根（不只 C-G）。找不到时 `wechat_status.local_db.searched_roots` 会列出实际找过的位置。
 
 ## 11. 相关
 

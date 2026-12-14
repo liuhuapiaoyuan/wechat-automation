@@ -37,6 +37,8 @@ bin\wechat-automation.exe
   → PATH 里的 wechat-automation.exe
 ```
 
+配置不用跟着技能目录走：除了 exe 目录和仓库根，查找顺序里还有 `%LOCALAPPDATA%\wechat-automation\config.json`（`install.ps1 -Global` 的全局配置位置）。只装技能、从任意目录调用也能读到之前生成的全局配置；`init`/`serve` 在非仓库目录下默认也写到这里。账号目录会自动在 `%USERPROFILE%\xwechat_files`、`Documents\xwechat_files`、注册表 `FileSavePath` 与各逻辑盘根里找。
+
 ## 3. 验证与使用
 
 ```powershell

@@ -175,6 +175,15 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | 运行时 | 用预编译 exe 时**什么都不用装**；从源码构建需要 Rust（`rustup`） |
 | 可选 | `ffmpeg`（解码 wxgf 格式的图片，可后补） |
 
+### 换一台电脑也能直接跑
+
+跨机器安装时最常踩的几个坑已经内建处理：
+
+- **配置**：查找顺序包含 `%LOCALAPPDATA%\wechat-automation\config.json`，只装了技能目录、从任意工作目录调用也能读到全局配置；非仓库目录下 `init`/`serve` 默认也写到这里。
+- **账号目录**：自动搜索 `%USERPROFILE%\xwechat_files`（很多新机器在这里）、`Documents\xwechat_files`、注册表 `FileSavePath` 与所有逻辑盘根；`mcp.account_dir` / `WECHAT_ACCOUNT_DIR` 可指账号目录或上级 `xwechat_files`。`DB_NOT_FOUND` 时 `wechat_status.local_db.searched_roots` 会列出找过的位置。
+- **UIA 探测**：先用 Win32 `EnumWindows` 拿微信窗口句柄，再 `ElementFromHandle` 绑定。不再从桌面根元素遍历所有顶层窗口——旧版在部分机器上会卡死 `wechat_status`。
+- **微信 4.2 视觉搜索**：分区按出现顺序动态切换，顶部出现「搜索网络结果」后仍能识别后面的本地结果；OCR 逐字加空格时标题/噪声/打分统一去空白归一化。
+
 ## 五分钟上手
 
 ```powershell
@@ -197,7 +206,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 .\wechat-automation.exe screenshot --window
 ```
 
-`doctor` 是排障起点：`doctor counts` 看每个窗口的 UIA 后代数量，`doctor windows` 列出顶层窗口。详见 [docs/guide/troubleshooting.md](docs/guide/troubleshooting.md)。
+`doctor` 是排障起点：`doctor counts` 看微信候选窗口的 UIA 后代数量，`doctor windows` 列出顶层窗口。详见 [docs/guide/troubleshooting.md](docs/guide/troubleshooting.md)。
 
 ## 它为什么不会发错人
 

@@ -41,7 +41,10 @@ pub struct KeyEntry {
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
-    std::env::var(name).ok().filter(|value| !value.is_empty()).map(PathBuf::from)
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// `%LOCALAPPDATA%\wechat-automation`
@@ -63,7 +66,10 @@ pub fn keys_file_path() -> PathBuf {
             return expand_path(&path);
         }
     }
-    if let Some(path) = std::env::var("WECHAT_DB_KEYS").ok().filter(|v| !v.is_empty()) {
+    if let Some(path) = std::env::var("WECHAT_DB_KEYS")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
         return PathBuf::from(path);
     }
     state_dir().join("db_keys.json")
@@ -164,7 +170,10 @@ pub fn save_keys_file(path: &Path, entries: &[KeyEntry]) -> Result<(), String> {
             Json::obj(vec![
                 ("enc_key", Json::str_of(hex(&entry.enc_key))),
                 ("salt", Json::str_of(hex(&entry.salt))),
-                ("size_mb", Json::Float((entry.size_mb * 10.0).round() / 10.0)),
+                (
+                    "size_mb",
+                    Json::Float((entry.size_mb * 10.0).round() / 10.0),
+                ),
             ]),
         ));
     }
@@ -175,7 +184,8 @@ pub fn save_keys_file(path: &Path, entries: &[KeyEntry]) -> Result<(), String> {
 
 /// 已知的“文档”目录（注册表 `User Shell Folders\Personal`）。
 fn documents_dir() -> Option<PathBuf> {
-    let sub_key = win::wide("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders");
+    let sub_key =
+        win::wide("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders");
     let value_name = win::wide("Personal");
     let mut buffer = vec![0u16; 1024];
     let mut size: u32 = (buffer.len() * 2) as u32;
@@ -215,21 +225,98 @@ pub fn candidate_roots() -> Vec<PathBuf> {
         push(documents.join("Tencent Files").join("WeChat Files"));
     }
     if let Some(profile) = env_path("USERPROFILE") {
+        // 有的机器（尤其是全新安装 / 迁移过数据目录的微信 4.x）把 xwechat_files
+        // 直接放在用户目录根，而不是 Documents 下；必须两个位置都找。
+        push(profile.join("xwechat_files"));
+        push(profile.join("WeChat Files"));
         push(profile.join("Documents").join("xwechat_files"));
         push(profile.join("Documents").join("WeChat Files"));
+        push(
+            profile
+                .join("OneDrive")
+                .join("Documents")
+                .join("xwechat_files"),
+        );
+        push(
+            profile
+                .join("OneDrive")
+                .join("Documents")
+                .join("WeChat Files"),
+        );
     }
     if let Some(one_drive) = env_path("OneDrive") {
         push(one_drive.join("Documents").join("xwechat_files"));
     }
-    for drive in ["C", "D", "E", "F", "G"] {
-        push(PathBuf::from(format!("{}:\\xwechat_files", drive)));
-        push(PathBuf::from(format!("{}:\\WeChat Files", drive)));
+    // 微信设置里改过“文件保存位置”时，注册表记着自定义目录（3.x）/ 部分 4.x 版本也写这里。
+    for key in ["Software\\Tencent\\WeChat", "Software\\Tencent\\Weixin"] {
+        if let Some(value) = win::read_registry_string(win::HKEY_CURRENT_USER, key, "FileSavePath")
+        {
+            let base = expand_path(value.trim());
+            if !base.as_os_str().is_empty() {
+                push(base.clone());
+                push(base.join("xwechat_files"));
+                push(base.join("WeChat Files"));
+            }
+        }
+    }
+    // 不只枚举 C-G：用 GetLogicalDrives 找所有逻辑盘，用户可能把数据放在任意盘。
+    let mask = unsafe { win::GetLogicalDrives() };
+    if mask != 0 {
+        for index in 0..26u32 {
+            if mask & (1 << index) != 0 {
+                let drive = (b'A' + index as u8) as char;
+                push(PathBuf::from(format!("{}:\\xwechat_files", drive)));
+                push(PathBuf::from(format!("{}:\\WeChat Files", drive)));
+            }
+        }
+    } else {
+        for drive in ["C", "D", "E", "F", "G"] {
+            push(PathBuf::from(format!("{}:\\xwechat_files", drive)));
+            push(PathBuf::from(format!("{}:\\WeChat Files", drive)));
+        }
     }
     roots
 }
 
 fn is_account_dir(path: &Path) -> bool {
-    path.join("db_storage").join("message").join("message_0.db").is_file()
+    path.join("db_storage")
+        .join("message")
+        .join("message_0.db")
+        .is_file()
+}
+
+/// 在 `root` 的直接子目录里找最近修改过的账号目录，返回 (修改时间, 路径)。
+fn newest_account_in(root: &Path) -> Option<(std::time::SystemTime, PathBuf)> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || !is_account_dir(&path) {
+            continue;
+        }
+        let stamp = path
+            .join("db_storage")
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best
+            .as_ref()
+            .map(|(best_stamp, _)| stamp > *best_stamp)
+            .unwrap_or(true)
+        {
+            best = Some((stamp, path));
+        }
+    }
+    best
+}
+
+/// `mcp.account_dir` / `WECHAT_ACCOUNT_DIR` 可以指向账号目录本身，也可以指向
+/// `xwechat_files` 这一层父目录（用户更常直接复制数据目录）。两种都识别。
+fn account_from_hint(path: &Path) -> Option<PathBuf> {
+    if is_account_dir(path) {
+        return Some(path.to_path_buf());
+    }
+    newest_account_in(path).map(|(_, found)| found)
 }
 
 /// 找到一个账号数据目录（含 `db_storage`）。多个时取最近修改的。
@@ -237,35 +324,29 @@ pub fn discover_account_dir() -> Option<PathBuf> {
     if let Ok(cfg) = config::load() {
         if let Some(value) = cfg.opt_str_at(&["mcp", "account_dir"]) {
             let path = expand_path(&value);
-            if is_account_dir(&path) {
-                return Some(path);
+            if let Some(found) = account_from_hint(&path) {
+                return Some(found);
             }
         }
     }
-    if let Some(value) = std::env::var("WECHAT_ACCOUNT_DIR").ok().filter(|v| !v.is_empty()) {
+    if let Some(value) = std::env::var("WECHAT_ACCOUNT_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
         let path = PathBuf::from(value);
-        if is_account_dir(&path) {
-            return Some(path);
+        if let Some(found) = account_from_hint(&path) {
+            return Some(found);
         }
     }
 
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     for root in candidate_roots() {
-        let entries = match std::fs::read_dir(&root) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() || !is_account_dir(&path) {
-                continue;
-            }
-            let stamp = path
-                .join("db_storage")
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            if best.as_ref().map(|(best_stamp, _)| stamp > *best_stamp).unwrap_or(true) {
+        if let Some((stamp, path)) = newest_account_in(&root) {
+            if best
+                .as_ref()
+                .map(|(best_stamp, _)| stamp > *best_stamp)
+                .unwrap_or(true)
+            {
                 best = Some((stamp, path));
             }
         }
@@ -294,5 +375,49 @@ mod tests {
         let raw = parse_hex(&"ab".repeat(32), 32).expect("解析 64 位 hex");
         assert_eq!(raw.len(), 32);
         assert_eq!(raw[0], 0xab);
+    }
+
+    #[test]
+    fn candidate_roots_include_user_profile_xwechat_files() {
+        if let Some(profile) = env_path("USERPROFILE") {
+            let roots = candidate_roots();
+            assert!(
+                roots.contains(&profile.join("xwechat_files")),
+                "必须覆盖 %USERPROFILE%\\xwechat_files 下的默认安装"
+            );
+            assert!(roots.contains(&profile.join("Documents").join("xwechat_files")));
+        }
+    }
+
+    #[test]
+    fn account_hint_accepts_account_dir_or_its_parent() {
+        let base = std::env::temp_dir().join(format!(
+            "wechat_keys_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let account = base.join("wxid_test_1234");
+        std::fs::create_dir_all(account.join("db_storage").join("message"))
+            .expect("create account dir");
+        std::fs::write(
+            account
+                .join("db_storage")
+                .join("message")
+                .join("message_0.db"),
+            b"",
+        )
+        .expect("write marker db");
+
+        assert_eq!(account_from_hint(&account), Some(account.clone()));
+        assert_eq!(account_from_hint(&base), Some(account.clone()));
+        assert_eq!(
+            newest_account_in(&base).map(|(_, path)| path),
+            Some(account)
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

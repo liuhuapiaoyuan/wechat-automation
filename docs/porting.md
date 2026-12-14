@@ -125,7 +125,7 @@
 
 ### 3.3 搜索、点击与输入顺序
 
-1. 查找主窗口：`mmui::MainWindow` → `WeChatMainWndForPC` → 窗口 Name `微信` 兜底。
+1. 查找主窗口：先用 Win32 `EnumWindows` 拿到微信 HWND，再 `Element::from_handle` 绑定 UIA（`mmui::MainWindow` → `WeChatMainWndForPC` → 窗口 Name `微信` 的候选顺序由 `win::wechat_window_candidates` 决定）。不再从桌面根元素 `FindFirst` 遍历，避免部分机器上 `wechat_status` 卡死。
 2. 激活搜索：先发 `{Ctrl}f`，读焦点元素；拿不到就按 ClassName / AutomationId 逐层探测；3.x 回退为回车确认。
 3. 搜索词入框：优先写剪贴板 + `Ctrl+V`；剪贴板失败且内容是纯 ASCII 时退化为 SendKeys 逐字输入（日志告警“仅推荐英文”）。
 4. 点击搜索结果：`SetCursorPos` + `mouse_event` 绝对坐标（归一化到屏幕范围），走的是 UI 元素的实际矩形中心。
@@ -138,7 +138,7 @@
 1. `EnumWindows` 找微信主窗口（`Qt*` 类名 + 标题「微信」，或 `WeChatMainWndForPC`），必要时回退到 UIA 元素的 `NativeWindowHandle`；窗口被最小化到托盘时句柄仍在，允许隐藏窗口。
 2. `ShowWindow` + `SetForegroundWindow` 最多 4 次；仍不在前台就 `WINDOW_NOT_FOREGROUND` / `VISUAL_UNAVAILABLE` 中止，绝不把按键发给别的程序。
 3. 先发 `Esc` 收掉残留面板 → OCR 顶部区域找一条文字并**点它**当作搜索框（`Ctrl+F` 在 4.x 上经常不生效，只作第二手段）；**没识别到文字这一轮就不点击、更不粘贴**（焦点还在聊天输入框时发 `Ctrl+V` 会把名字打进聊天框）→ OCR 判面板三态（`Closed` / `Home` / `Results`，最多 3 次，失败即 `SEARCH_BOX_NOT_FOUND`）→ `Ctrl+A` `Back` → 剪贴板写入名称 → `Ctrl+V` → 截屏 → OCR 再判三态：`Results` 通过；`Home` 时要求面板里已出现目标名字；`Closed` 立刻失败重来，不空转。微信内置引擎按原图识别（默认 1x），系统引擎默认 4 倍双三次放大；`config.json` 的 `ocr_engine` / `ocr_scale` 可改。注意 4.x 的搜索框**回显时有时无**（可能永远只有灰色「搜索」占位符），所以判据只能是面板内容，不能是输入框。
-4. 候选抽取不是“全图找最像”，而是先按 OCR 分区标题（最常用 / 群聊 / 联系人 / 功能 / 聊天记录 / 收藏 / 搜索网络结果）分区：只保留会话区的行，要求行首 x 落在 `[0.145W, 0.30W]`（可一次排除搜索框回显、分区标题与全部网页建议），并剔除「查看全部」、时间戳、「共 N 条」、`【…】` 预览摘要与省略号截断行；遇到「搜索网络结果」后直接截断其后的所有行。
+4. 候选抽取不是“全图找最像”，而是先按 OCR 分区标题（最常用 / 群聊 / 联系人 / 功能 / 聊天记录 / 收藏 / 搜索网络结果）分区：只保留会话区的行，要求行首 x 落在 `[0.145W, 0.30W]`（可一次排除搜索框回显、分区标题与全部网页建议），并剔除「查看全部」、时间戳、「共 N 条」、`【…】` 预览摘要与省略号截断行；分区按出现顺序动态切换——微信 4.2 会把「搜索网络结果」放在顶部，见到它只把后续行归到 Web 分区，不能当作终止边界，后面出现本地分区标题仍要切回来。OCR 逐字加空格时标题识别/噪声/打分统一用 `normalize()` 去空白后比较。
 5. 打分顺序：归一化逐字相等 = 1.0 → 候选以输入开头（输入是候选前缀，如 `双源-ERP` → `双源-ERP/WMS开发`）0.88~0.98 → 候选包含输入 0.86 → 相似度 ≥ 0.8 → 其余 0。唯一强候选（≥ 0.88）直接选用；多个候选时若配置了 `llm` 段则调用大模型（`src/llm.rs`，只返回 candidate index），否则 `AMBIGUOUS_CONTACT` 安全取消。候选池优先排除「聊天记录」分区，避免点开「搜索聊天记录」窗口。
 6. 点击候选行中心 → 等 0.7 秒 → OCR 顶部标题区（从 0.28W 起，避免切掉第一个字）→ 与**选定候选的名字**比对（相等 / 包含 / 相似度 ≥ 0.7）；大模型的决议同样不能跳过这一步。
 7. 粘贴内容 → OCR 输入区（窗口底部往上 195px 到 40px）确认读到预期文字 → `Enter` → 成功。`--dry-run` 在第 6 步之后返回，不粘贴不回车（会真的点开会话）。
@@ -160,7 +160,7 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「�
 
 - 配置键、类型、默认值与 Python 版完全相同（见 [guide/config.md](guide/config.md) 的配置表）。
 - 日志级别名（`DEBUG` / `INFO` / `WARNING` / `ERROR`）、模块标签（如 `TARGET`）与原版一致，便于直接对照两边日志。
-- 唯一的语义差异是**配置文件查找顺序**：Rust 版会依次尝试 `$WECHAT_AUTOMATION_CONFIG`、可执行文件目录、最多三级父目录、最后才是当前工作目录 `./config.json`，而不是固定读仓库根目录（exe 目录优先，避免从无关目录启动时读错配置）。这样从 `target\debug` / `target\release` 直接运行也能找到仓库根配置。日志文件跟随实际加载的配置。
+- 唯一的语义差异是**配置文件查找顺序**：Rust 版会依次尝试 `$WECHAT_AUTOMATION_CONFIG`、可执行文件目录、最多三级父目录、`%LOCALAPPDATA%\wechat-automation\config.json`、最后才是当前工作目录 `./config.json`，而不是固定读仓库根目录（exe 目录优先，避免从无关目录启动时读错配置）。这样从 `target\debug` / `target\release`、技能目录或任意目录运行都能找到同一份配置。日志文件跟随实际加载的配置。
 - 新增 `init` 子命令，`serve` 在缺少配置时也会自动生成（随机 32 位 hex token）并打印，等价于原版 `copy config.json.example config.json` + 手工填 token。
 
 ### 3.6 有意偏差（全部有理由）

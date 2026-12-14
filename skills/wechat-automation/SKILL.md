@@ -48,8 +48,9 @@ description: 通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
 | `wechat.window_visible` | `false` 表示最小化 / 在托盘 | 发送仍可行：视觉模式会自动还原窗口 |
 | `wechat.uia_usable` | `false` = 空 UIA 树 | 发送自动走视觉，无需手动加参数 |
 | `visual_fallback.available` | OCR 是否可用 | `false` → 只能读，不能发 |
-| `local_db.available` | 本地库可读 | `false` → 先看 `db_keys.json` / 是否微信 4.x |
+| `local_db.available` | 本地库可读 | `false` → 看 `local_db.error_code` / `error` / `hint`；找不到账号目录时 `searched_roots` 会列出所有找过的位置 |
 | `send.default_mode` | `uia` 或 `visual` | 自动探测的结果 |
+| `config.path` | 实际加载的 config.json | 空 = 没找到配置；换成全局安装位置后也会自动识别 |
 
 耗时预期（首次调用较慢，属正常，调用时给足超时 120–180 秒）：
 
@@ -226,7 +227,7 @@ MCP 对应：`wechat_screenshot {search?}` → 宿主看 `path` 指向的图 →
 | 代码 | 含义 | Agent 该做什么 |
 | --- | --- | --- |
 | `DB_KEYS_MISSING` | 还没有本地库密钥 | 首次读会自动提取；反复失败说明微信未登录或被安全软件拦截，跑 `keys` 看报错 |
-| `DB_NOT_FOUND` / `DB_UNAVAILABLE` | 找不到/打不开微信 4.x 数据目录 | 微信是否 4.x、是否已登录；`status` 里看 `local_db.account_dir` |
+| `DB_NOT_FOUND` / `DB_UNAVAILABLE` | 找不到/打不开微信 4.x 数据目录 | 先看 `status` 的 `local_db.account_dir`；找不到目录时看 `local_db.searched_roots`。自动发现覆盖 `%USERPROFILE%\xwechat_files`、Documents、注册表 `FileSavePath` 与各盘根；仍找不到就在 config 设 `mcp.account_dir` 或环境变量 `WECHAT_ACCOUNT_DIR`（账号目录本身或 `xwechat_files` 父目录都行） |
 | `CONTACT_NOT_FOUND` | 按名字找不到会话 | 换备注/昵称/群名重试，或 `contacts` 模糊搜 |
 | `AMBIGUOUS_CONTACT` | 同名多候选 | 看 `candidates`，让用户选，或改用 wxid；**不要猜** |
 | `INVALID_ARGUMENT` | 参数越界 | 对照工具 schema 修正 limit/offset |
@@ -239,6 +240,7 @@ MCP 对应：`wechat_screenshot {search?}` → 宿主看 `path` 指向的图 →
 | `AMBIGUOUS_CONTACT` | 多个相近候选 | 看 `candidates`，换全名或问用户；禁止连猜 |
 | `TARGET_VERIFY_FAILED` / `TARGET_MISMATCH_ABORT` | 点开后标题不符 / 发送前被切走 | 界面状态问题：确认没人正操作微信、无弹窗，再试一次；不要写死重试循环 |
 | `SEARCH_BOX_NOT_FOUND` / `CHAT_INPUT_NOT_FOUND` | 视觉模式顶部找不到搜索框文字、或点了 3 次面板都没展开（三态判据 `Closed`/`Home`/`Results`；或 UIA 拿不到控件） | 该错误保证没往聊天输入框粘贴过内容，可直接重试。看错误里的 OCR 文字：窗口被拖窄/有弹窗挡住就恢复窗口再试；4.x 会自动转视觉，仍失败跑 `doctor` 看控件树。注意会话列表里出现「公众号」「群聊」这类同名会话时旧版本会误判面板已开（2026-12-14 已修） |
+| `CONTACT_NOT_FOUND`（微信 4.2 视觉模式） | 「搜索网络结果」被放到结果列表顶部后，旧版会把后续本地结果全过滤掉；OCR 逐字加空格也可能让目标行被当成噪声 | 已修：分区按出现顺序动态切换（网络分区之后仍可回到本地分区），标题/噪声/打分统一去空白归一化。先确认 exe 是最新版；仍无候选就把错误里的候选与 `wechat_screenshot` 一起看 |
 | `VISUAL_UNAVAILABLE` / `OCR_UNAVAILABLE` | 视觉/OCR 不可用 | `bundle` 生成离线 OCR 包；或让用户手动发 |
 | `WINDOW_NOT_FOREGROUND` | 微信切不到前台 | 有程序抢焦点（如全屏游戏），让用户处理后再试 |
 | `INPUT_NOT_CONFIRMED` | 粘贴 3 次都没进输入框（或输入框内容与粘贴前一样，说明没落地） | 焦点/输入法问题；全程未回车。可直接重试；频繁出现先排除其他自动化抢焦点，并确认微信在前台 |
@@ -348,7 +350,9 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8808/" -Method Post -ContentType "appli
 
 ### 6.3 配置（发送/服务相关）
 
-查找顺序：`WECHAT_AUTOMATION_CONFIG` → exe 所在目录 → 向上三级父目录 → 当前目录。`serve` 首次运行自动生成（随机 token、`127.0.0.1:8808`）。
+查找顺序：`WECHAT_AUTOMATION_CONFIG` → exe 所在目录 → 向上三级父目录 → `%LOCALAPPDATA%\wechat-automation\config.json` → 当前目录。`serve` 首次运行自动生成（随机 token、`127.0.0.1:8808`）：当前目录是仓库就写仓库根，否则写 `%LOCALAPPDATA%\wechat-automation\config.json`。
+
+账号目录自动发现：`mcp.account_dir`（或环境变量 `WECHAT_ACCOUNT_DIR`）可指向账号目录，也可直接指向上级 `xwechat_files`；不配置时自动遍历 `%USERPROFILE%\xwechat_files`、`Documents\xwechat_files`、注册表 `FileSavePath`（如果微信改过保存位置）与所有逻辑盘根，多账号取最近修改的那个。
 
 常用键：`token`、`host`、`port`、`message_interval`（队列间隔秒）、`lock_mouse_during_send`、`visual`、`ocr_engine`（`auto|wechat|system`）、`llm.*`（歧义候选的大模型决议，可选）、`log_level`、`mcp.db.auto_extract`。完整示例见 `config.json.example`。
 
@@ -356,13 +360,15 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8808/" -Method Post -ContentType "appli
 
 ```bat
 wechat-automation.exe doctor            :: 窗口 + UIA 概况
-wechat-automation.exe doctor counts     :: 每个窗口的后代控件数
+wechat-automation.exe doctor counts     :: 微信候选窗口的后代控件数
 wechat-automation.exe doctor windows    :: 列出所有微信窗口
 ```
 
 | 症状 | 处理 |
 | --- | --- |
 | `uia_usable=false`、`doctor counts` 只有 2 个节点 | 微信 4.x 空 UIA 树：设置 → 辅助功能 → 讲述人，打开再关闭，激活辅助功能；或直接用视觉模式（自动） |
+| `wechat_status` 很慢或卡住 | 旧版探测 UIA 时从桌面根元素遍历所有顶层窗口，某些机器上会阻塞；新版先用 Win32 `EnumWindows` 找微信 HWND，再 `ElementFromHandle` 只绑定这个窗口。升级到最新 exe 即可；仍慢就用 `doctor windows` 确认窗口状态 |
+| 视觉发送报 `CONTACT_NOT_FOUND`（微信 4.2） | 先确认不是旧 exe：旧版把「搜索网络结果」当终止边界、OCR 逐字空格又没去掉，会把本地目标行过滤光。新版按分区出现顺序动态解析、统一去空白；升级即可 |
 | 微信在托盘/最小化 | 视觉模式自动 `ShowWindow(SW_RESTORE)`；UIA 模式建议先手动还原 |
 | 首次读很慢 | 正常（提取密钥 + 解密）。之后走缓存；`keys` 可手动刷新 |
 | 发送总在「切换前台」失败 | 有程序抢焦点；关闭全屏应用/输入法候选框 |

@@ -17,22 +17,65 @@ fn exe_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
 }
 
+/// `%LOCALAPPDATA%\wechat-automation`（全局安装 / 技能独立安装共用的用户级状态目录）。
+/// 环境变量缺失时按 `%USERPROFILE%\AppData\Local` 兜底，两者都没有则返回 None。
+pub fn state_dir() -> Option<PathBuf> {
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        if !base.is_empty() {
+            return Some(PathBuf::from(base).join("wechat-automation"));
+        }
+    }
+    let profile = std::env::var_os("USERPROFILE")?;
+    if profile.is_empty() {
+        return None;
+    }
+    Some(
+        PathBuf::from(profile)
+            .join("AppData")
+            .join("Local")
+            .join("wechat-automation"),
+    )
+}
+
 /// Candidate config locations, most specific first:
 /// 1. `WECHAT_AUTOMATION_CONFIG`（非空时）；
 /// 2. 可执行文件所在目录；
 /// 3. 可执行文件目录向上最多 3 级（覆盖 target/release -> 仓库根目录）；
-/// 4. 当前工作目录（最后兜底；工作目录里可能恰好有别的项目的 config.json）。
+/// 4. `%LOCALAPPDATA%\wechat-automation\config.json`（用户级全局配置）；
+/// 5. 当前工作目录（最后兜底；工作目录里可能恰好有别的项目的 config.json）。
+///
+/// 第 4 条让「只装了技能目录 / 从任意工作目录调用」也能读到之前
+/// `install.ps1 -Global` 写下的配置（例如 mcp.account_dir），不再因为 exe 旁边
+/// 没有 config.json 就直接回落默认值。
 pub fn candidate_paths() -> Vec<PathBuf> {
+    let env_override = std::env::var("WECHAT_AUTOMATION_CONFIG")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let state = state_dir().map(|dir| dir.join("config.json"));
+    let cwd = std::env::current_dir().ok();
+    candidate_paths_from(
+        env_override.as_deref(),
+        exe_dir().as_deref(),
+        state.as_deref(),
+        cwd.as_deref(),
+    )
+}
+
+fn candidate_paths_from(
+    env_override: Option<&Path>,
+    exe_dir: Option<&Path>,
+    state_config: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    if let Ok(value) = std::env::var("WECHAT_AUTOMATION_CONFIG") {
-        let trimmed = value.trim().to_string();
-        if !trimmed.is_empty() {
-            out.push(PathBuf::from(trimmed));
-        }
+    if let Some(path) = env_override {
+        out.push(path.to_path_buf());
     }
-    if let Some(dir) = exe_dir() {
-        out.push(dir.join("config.json"));
-        let mut cur = dir;
+    if let Some(dir) = exe_dir {
+        let mut cur = dir.to_path_buf();
+        out.push(cur.join("config.json"));
         for _ in 0..3 {
             match cur.parent() {
                 Some(parent) => {
@@ -43,7 +86,13 @@ pub fn candidate_paths() -> Vec<PathBuf> {
             }
         }
     }
-    out.push(PathBuf::from("config.json"));
+    if let Some(path) = state_config {
+        out.push(path.to_path_buf());
+    }
+    match cwd {
+        Some(dir) => out.push(dir.join("config.json")),
+        None => out.push(PathBuf::from("config.json")),
+    }
 
     // 去掉重复项（例如可执行文件就在当前目录），保持“越具体越靠前”的顺序。
     let mut seen: Vec<PathBuf> = Vec::new();
@@ -331,5 +380,30 @@ mod tests {
         assert_eq!(choose_init_path(&cwd, Some(exe)), cwd.join("config.json"));
 
         let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    #[test]
+    fn candidate_paths_include_user_level_config_before_cwd() {
+        let env = PathBuf::from("C:\\override\\config.json");
+        let exe_dir = PathBuf::from("C:\\Users\\u\\.agents\\skills\\wechat-automation\\bin");
+        let state = PathBuf::from("C:\\Users\\u\\AppData\\Local\\wechat-automation\\config.json");
+        let cwd = PathBuf::from("C:\\temp\\other-project");
+        let paths = candidate_paths_from(Some(&env), Some(&exe_dir), Some(&state), Some(&cwd));
+        let position = |needle: &Path| paths.iter().position(|path| path == needle).unwrap();
+        assert_eq!(paths.first(), Some(&env));
+        assert!(position(&exe_dir.join("config.json")) < position(&state));
+        assert!(position(&state) < position(&cwd.join("config.json")));
+
+        // 可执行文件与用户级配置都在同一个目录时只保留一条（避免重复查/重复报）。
+        let global_dir = state.parent().unwrap();
+        let deduped = candidate_paths_from(None, Some(global_dir), Some(&state), Some(global_dir));
+        let global_config = global_dir.join("config.json");
+        assert_eq!(
+            deduped
+                .iter()
+                .filter(|path| *path == &global_config)
+                .count(),
+            1
+        );
     }
 }

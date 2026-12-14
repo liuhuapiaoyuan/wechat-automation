@@ -110,7 +110,12 @@ fn raw_view_walker() -> Ptr {
     }
     let value = *WALKER.get_or_init(|| {
         let mut out: Ptr = std::ptr::null_mut();
-        let hr = vcall!(auto, ia::RAW_VIEW_WALKER, (*mut Ptr), (&mut out as *mut Ptr));
+        let hr = vcall!(
+            auto,
+            ia::RAW_VIEW_WALKER,
+            (*mut Ptr),
+            (&mut out as *mut Ptr)
+        );
         if hr < 0 || out.is_null() {
             0usize
         } else {
@@ -244,9 +249,17 @@ impl Element {
             return Err("无法初始化 UI Automation".to_string());
         }
         let mut out: Ptr = std::ptr::null_mut();
-        let hr = vcall!(auto, ia::GET_ROOT_ELEMENT, (*mut Ptr), (&mut out as *mut Ptr));
+        let hr = vcall!(
+            auto,
+            ia::GET_ROOT_ELEMENT,
+            (*mut Ptr),
+            (&mut out as *mut Ptr)
+        );
         if hr < 0 || out.is_null() {
-            return Err(format!("获取 UI Automation 根元素失败 (0x{:08X})", hr as u32));
+            return Err(format!(
+                "获取 UI Automation 根元素失败 (0x{:08X})",
+                hr as u32
+            ));
         }
         Ok(Element { ptr: out })
     }
@@ -269,13 +282,34 @@ impl Element {
         Ok(Element { ptr: out })
     }
 
+    /// 直接绑定到微信顶层窗口句柄，绕开桌面根元素的遍历。
+    ///
+    /// 有些机器上 `IUIAutomation::GetRootElement()` 的 GetFirstChild/FindFirst
+    /// 会阻塞几十秒甚至更久（status 就卡在这里）。Win32 的 EnumWindows 很快，
+    /// 拿到 HWND 后 ElementFromHandle 只接触这一个窗口，不再扫整个桌面。
+    pub fn wechat_window() -> Option<Element> {
+        for hwnd in crate::win::wechat_window_candidates() {
+            if let Ok(element) = Element::from_handle(hwnd) {
+                if element.is_valid() {
+                    return Some(element);
+                }
+            }
+        }
+        None
+    }
+
     pub fn focused() -> Option<Element> {
         let auto = automation();
         if auto.is_null() {
             return None;
         }
         let mut out: Ptr = std::ptr::null_mut();
-        let hr = vcall!(auto, ia::GET_FOCUSED_ELEMENT, (*mut Ptr), (&mut out as *mut Ptr));
+        let hr = vcall!(
+            auto,
+            ia::GET_FOCUSED_ELEMENT,
+            (*mut Ptr),
+            (&mut out as *mut Ptr)
+        );
         if hr < 0 {
             return None;
         }
@@ -777,7 +811,10 @@ impl Spec {
     fn conditions(&self) -> Vec<(i32, win::VARIANT)> {
         let mut list: Vec<(i32, win::VARIANT)> = Vec::new();
         if let Some(value) = &self.name {
-            list.push((crate::uia_gen::UIA_NAMEPROPERTYID, win::VARIANT::bstr(win::bstr(value))));
+            list.push((
+                crate::uia_gen::UIA_NAMEPROPERTYID,
+                win::VARIANT::bstr(win::bstr(value)),
+            ));
         }
         if let Some(value) = &self.class_name {
             list.push((
@@ -792,7 +829,10 @@ impl Spec {
             ));
         }
         if let Some(value) = self.control_type {
-            list.push((crate::uia_gen::UIA_CONTROLTYPEPROPERTYID, win::VARIANT::i4(value)));
+            list.push((
+                crate::uia_gen::UIA_CONTROLTYPEPROPERTYID,
+                win::VARIANT::i4(value),
+            ));
         }
         list
     }

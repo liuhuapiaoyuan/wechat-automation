@@ -36,9 +36,11 @@ impl StoreError {
     /// 失败后的下一步建议（可空）。
     pub fn hint(&self) -> Option<&'static str> {
         match self {
-            StoreError::NoAccount => {
-                Some("先打开并登录微信 4.x，或在 config.json 里设置 mcp.account_dir")
-            }
+            StoreError::NoAccount => Some(
+                "先打开并登录微信 4.x；仍找不到就运行 wechat_status 查看 local_db.searched_roots，\
+                     或在 config.json 里设置 mcp.account_dir（也可用环境变量 WECHAT_ACCOUNT_DIR，\
+                     可指向账号目录或其上级 xwechat_files 目录）",
+            ),
             StoreError::KeysMissing(_) => Some(
                 "调用 wechat_extract_keys（或运行 `wechat-automation keys`），\
                  也可把 all_keys.json 放到密钥文件路径，或设置环境变量 WECHAT_DB_KEYS",
@@ -57,8 +59,9 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::NoAccount => write!(
                 formatter,
-                "找不到微信 4.x 数据目录（xwechat_files/<账号>/db_storage），\
-                 请在 config.json 里设置 mcp.account_dir"
+                "找不到微信 4.x 数据目录（xwechat_files/<账号>/db_storage）。\
+                 已自动查找 Documents、%USERPROFILE%\\xwechat_files 与各逻辑盘根；\
+                 也可在 config.json 的 mcp.account_dir 或环境变量 WECHAT_ACCOUNT_DIR 里指定"
             ),
             StoreError::KeysMissing(detail) => write!(formatter, "{}", detail),
             StoreError::DbNotFound(detail) => write!(formatter, "数据库不存在: {}", detail),

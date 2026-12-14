@@ -208,7 +208,7 @@ stdio 细节（必须是这些，否则客户端不认）：
 
 | # | 工具 | 入参（要点） | 返回（要点） |
 | --- | --- | --- | --- |
-| 1 | `wechat_status` | 无 | 微信窗口/发送锁/视觉兜底/`uia_usable`/`uia_elements` + `local_db{available,account_dir,keys_file,key_count,message_shards,decrypted_shards,self_username}` + 服务端信息 |
+| 1 | `wechat_status` | 无 | 微信窗口/发送锁/视觉兜底/`uia_usable`/`uia_elements` + `config{path}` + `local_db{available,account_dir,keys_file,key_count,message_shards,decrypted_shards,self_username}`（失败时另有 `error_code`/`error`/`hint`/`searched_roots`） + 服务端信息 |
 | 2 | `wechat_send_text` | `to`、`content`、`mode?"auto"\|"uia"\|"visual"`、`dry_run?`、`point?{x,y}` | `{ok,code,message,to,action,mode,elapsed_ms,candidates?,screenshot?}` |
 | 3 | `wechat_send_image` | `to`、`image:"<url\|本地路径>"`、同上 | 同上 |
 | 4 | `wechat_send_file` | `to`、`path`、同上 | 同上 |

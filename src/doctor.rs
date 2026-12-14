@@ -184,14 +184,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     println!("== UI Automation ==");
-    let root = match Element::root() {
-        Ok(value) => value,
-        Err(err) => {
-            println!("初始化失败: {}", err);
-            return 1;
-        }
-    };
-    println!("根元素: {}", describe(&root, ""));
+    println!("窗口查找: Win32 EnumWindows 句柄 → ElementFromHandle（不遍历桌面根元素）");
 
     if mode == "counts" || mode == "win" {
         let mut depth: u32 = 4;
@@ -206,24 +199,39 @@ pub fn run(args: &[String]) -> i32 {
                 budget = value.parse().unwrap_or(200);
             }
         }
-        for window in root.children() {
-            let name = window.name();
-            let class = window.class_name();
-            let count = window.descendant_count_native();
-            if mode == "counts" {
+        if mode == "counts" {
+            // 只看微信候选窗口：遍历所有顶层窗口的 UIA 后代数量在别的机器上很慢，
+            // 且会把无关应用（浏览器/Electron 窗口）也逐个 FindAll。
+            for hwnd in win::wechat_window_candidates() {
+                let window = match Element::from_handle(hwnd) {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                };
                 println!(
                     "{} 后代={} pid={} class={:?} name={:?}",
                     control_type_name(window.control_type()),
-                    count,
+                    window.descendant_count_native(),
                     window.process_id(),
-                    class,
-                    name
+                    window.class_name(),
+                    window.name()
                 );
-            } else if name.contains(&needle) || class.contains(&needle) {
-                println!("目标窗口: {}", describe(&window, ""));
-                println!("原生后代数量: {}", count);
-                dump(&window, 0, depth, &mut budget);
             }
+            return 0;
+        }
+        for hwnd in win::top_level_windows() {
+            // 先用纯 Win32 的类名/标题过滤，命中的才绑定 UIA 取子树。
+            let raw_name = win::window_text(hwnd);
+            let raw_class = win::window_class_name(hwnd);
+            if !(raw_name.contains(&needle) || raw_class.contains(&needle)) {
+                continue;
+            }
+            let window = match Element::from_handle(hwnd) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            println!("目标窗口: {}", describe(&window, ""));
+            println!("原生后代数量: {}", window.descendant_count_native());
+            dump(&window, 0, depth, &mut budget);
         }
         return 0;
     }
@@ -252,7 +260,18 @@ pub fn run(args: &[String]) -> i32 {
         }
         println!("== 窗口结构 (深度 {} / 上限 {}) ==", depth, budget);
         let started = win::tick_ms();
-        if mode == "wx" {
+        if mode == "windows" {
+            for hwnd in win::top_level_windows() {
+                println!(
+                    "0x{:X} visible={} pid={} class={:?} name={:?}",
+                    hwnd,
+                    win::is_window_visible(hwnd),
+                    win::window_pid(hwnd),
+                    win::window_class_name(hwnd),
+                    win::window_text(hwnd)
+                );
+            }
+        } else if mode == "wx" {
             match find_main_window() {
                 Some(element) => {
                     println!("微信主窗口: {}", describe(&element, ""));
@@ -266,7 +285,12 @@ pub fn run(args: &[String]) -> i32 {
                 None => println!("未找到微信主窗口"),
             }
         } else {
-            dump(&root, 0, depth, &mut budget);
+            // tree：逐个绑定顶层窗口，不经过桌面根元素的 UIA 遍历。
+            for hwnd in win::top_level_windows() {
+                if let Ok(element) = Element::from_handle(hwnd) {
+                    dump(&element, 0, depth, &mut budget);
+                }
+            }
         }
         println!("耗时: {} ms", win::tick_ms() - started);
         return 0;
@@ -332,15 +356,5 @@ pub fn run(args: &[String]) -> i32 {
 
 /// The same window lookup the Python controller performs.
 pub fn find_main_window() -> Option<Element> {
-    let root = Element::root().ok()?;
-    let spec = Spec::new().class_name("mmui::MainWindow");
-    if let Some(found) = root.find_first(&spec, 1) {
-        return Some(found);
-    }
-    let spec = Spec::new().class_name("WeChatMainWndForPC");
-    if let Some(found) = root.find_first(&spec, 1) {
-        return Some(found);
-    }
-    let spec = Spec::new().name("微信");
-    root.find_first(&spec, 1)
+    Element::wechat_window()
 }

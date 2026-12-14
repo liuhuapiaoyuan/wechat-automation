@@ -57,7 +57,15 @@ pub fn ensure() -> Result<Bootstrap, String> {
     }
 }
 
-/// 新配置文件的默认位置：优先当前目录（仓库根目录），否则可执行文件所在目录。
+/// 新配置文件的默认位置：
+/// 1. `WECHAT_AUTOMATION_CONFIG`；
+/// 2. 当前目录是仓库（开发场景）时写仓库根目录；
+/// 3. 用户级状态目录 `%LOCALAPPDATA%\wechat-automation\config.json`；
+/// 4. 可执行文件所在目录（无法确定状态目录时的最后兜底）。
+///
+/// 第 3 条让「只装了技能目录」的机器把全局配置写到稳定位置；否则 `serve` 会把
+/// 配置生成在 `...\.agents\skills\...\bin\config.json`，技能更新后容易丢，
+/// 换一个入口 exe 也读不到。
 pub fn default_path() -> PathBuf {
     if let Ok(value) = std::env::var("WECHAT_AUTOMATION_CONFIG") {
         let trimmed = value.trim();
@@ -73,6 +81,10 @@ pub fn default_path() -> PathBuf {
         {
             return dir.join("config.json");
         }
+    }
+
+    if let Some(dir) = config::state_dir() {
+        return dir.join("config.json");
     }
 
     match std::env::current_exe() {
