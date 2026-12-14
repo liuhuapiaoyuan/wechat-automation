@@ -39,28 +39,49 @@ impl Visual {
         }
     }
 
-    /// 尝试点一下「搜索」占位文字；找不到就返回 false。
+    /// 点一下搜索框（微信 4.x 里 Ctrl+F 常常不生效，只能点），返回是否点到了。
     ///
-    /// 刻意不按固定几何比例盲点：窗口布局一变（不同微信版本 / 缩放）就会点到
+    /// 判据是「顶部那一行最靠左的文字」：微信 4.x 的搜索框在左上角第一行，空的时候
+    /// 读作「Q搜索」，上次搜过的词也会留在框里（这时读出来就是那个词，没有「搜索」
+    /// 两个字），所以不能只认「搜索」。裁剪区只有顶部 10% 高，落进来的只有搜索框
+    /// 和聊天标题，取 x 最小的一条即可。绝不按固定几何比例盲点：布局一变就会点到
     /// 顶部的「+」菜单，后面的输入全被送进弹窗。
     fn click_search_box(&self) -> bool {
         let found = self
             .ocr_fraction(0.0, 0.0, 0.60, 0.10)
             .ok()
             .and_then(|(frame, text)| {
+                // 只认左半边那一列的文字：裁剪区从窗口左边缘起，左侧窄栏里的头像、
+                // 通讯录图标也会被 OCR 读出零碎的字（实测点到了窗口 (10,10) 处的
+                // 头像，弹出个人资料面板），点它们不会聚焦搜索框。0.05 是裁剪区宽度
+                // 的 5%，换算回窗口大约是 3% 宽处，正好在搜索框左边界之内。
+                let min_x = frame.image.width as f32 * 0.05;
+                // 同理只看裁剪区的下半截：窗口最顶上那一条是标题栏/横幅
+                // （实测读到过「PTC模式」），点下去只会把窗口拖动一下。
+                let min_y = frame.image.height as f32 * 0.30;
                 text.lines
                     .iter()
-                    .find(|line| line.normalized().contains("搜索"))
+                    .filter(|line| !line.normalized().is_empty())
+                    .filter(|line| line.bounds.x >= min_x && line.center().1 >= min_y)
+                    .min_by(|left, right| {
+                        left.bounds
+                            .x
+                            .partial_cmp(&right.bounds.x)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
                     .map(|line| {
-                        let (cx, cy) = line.center();
-                        frame.screen_point(cx, cy)
+                        (
+                            frame.screen_point(line.center().0, line.center().1),
+                            line.text.trim().to_string(),
+                        )
                     })
             });
         match found {
-            Some((sx, sy)) => {
+            Some(((sx, sy), label)) => {
                 log_info!(
                     TARGET,
-                    "按 OCR 找到的「搜索」文字点击搜索框 ({}, {})",
+                    "按 OCR 找到的顶部文字「{}」点击搜索框 ({}, {})",
+                    label,
                     sx,
                     sy
                 );
@@ -69,13 +90,129 @@ impl Visual {
                 true
             }
             None => {
-                log_info!(
-                    TARGET,
-                    "没识别到搜索框文字，依赖 Ctrl+F 已聚焦，不按几何位置盲点"
-                );
+                log_info!(TARGET, "顶部一行没识别到任何文字，这次不点击");
                 false
             }
         }
+    }
+
+    /// 打开搜索面板，并确认它真的展开了。
+    ///
+    /// 微信 4.x 的 Ctrl+F 在多数布局上不生效，唯一可靠的方式是点搜索框；但点击
+    /// 偶尔会被「窗口刚切到前台」吞掉（探针实测过前台不是微信时点击无效），所以
+    /// 每点一次都用 OCR 验证面板是否展开。只有面板真的开着，后面的 Ctrl+V 才会
+    /// 落进搜索框，而不是落进聊天输入框。
+    fn open_search_panel(&self) -> Result<(), StepError> {
+        let mut seen = String::new();
+        // 窗口刚被切到前台时界面还在重绘，第一张截图经常认不出搜索框文字
+        // （实测三次运行的首轮全部如此）；先等界面稳定，省掉一整轮重试。
+        util::sleep(0.5);
+        for attempt in 0..3 {
+            if attempt == 1 {
+                // 部分版本/布局上 Ctrl+F 仍然有效，作为第二手段。
+                let _ = input::send_keys_default("{Ctrl}f");
+                util::sleep(0.3);
+            }
+            if attempt > 0 {
+                let _ = self.activate();
+                util::sleep(0.2);
+            }
+            // 没点中搜索框就绝不再往下走：调用方紧接着会发 Ctrl+A / Ctrl+V，
+            // 焦点还留在聊天输入框时，那组按键会把联系人名打进聊天框里。
+            if !self.click_search_box() {
+                seen = "顶部一行没识别到文字，未点击搜索框".to_string();
+                continue;
+            }
+            util::sleep(0.45);
+            let (_frame, text) = self
+                .ocr_fraction(
+                    0.0,
+                    SEARCH_RESULT_TOP,
+                    SEARCH_COLUMN_WIDTH,
+                    SEARCH_RESULT_BOTTOM - SEARCH_RESULT_TOP,
+                )
+                .map_err(|error| StepError::new("OCR_UNAVAILABLE", error))?;
+            let state = search_panel_state(&text);
+            if state != PanelState::Closed {
+                log_info!(
+                    TARGET,
+                    "搜索面板已展开（第 {} 次点击后确认，{}）",
+                    attempt + 1,
+                    state.label()
+                );
+                return Ok(());
+            }
+            seen = clip_text(&ocr::normalize(&text.joined_text()), 40);
+        }
+        Err(StepError::new(
+            "SEARCH_BOX_NOT_FOUND",
+            format!(
+                "点了搜索框但搜索结果面板没有展开（OCR 识别到「{}」），已中止，没有把名字粘贴到聊天输入框里",
+                seen
+            ),
+        ))
+    }
+
+    /// 清空当前输入框（全选后删除），搜索框和聊天输入框通用。
+    fn clear_input(&self) -> Result<(), String> {
+        input::send_keys_default("{Ctrl}a{Back}")?;
+        util::sleep(0.15);
+        Ok(())
+    }
+
+    /// 把联系人名写进剪贴板并粘进搜索框；调用前必须已确认面板展开。
+    ///
+    /// 搜索框里可能还留着上次搜过的关键词，先全选清掉再粘贴，否则会拼成
+    /// 「旧词+新名字」，搜出来的结果全是错的。
+    fn paste_search_query(&self, name: &str) -> Result<(), StepError> {
+        self.clear_input()
+            .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
+        if !clipboard::set_text(name) {
+            return Err(StepError::new(
+                "CLIPBOARD_TEXT_FAILED",
+                format!("无法把「{}」写入剪贴板", name),
+            ));
+        }
+        input::send_keys_default("{Ctrl}v")
+            .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))
+    }
+
+    /// 等搜索结果刷新，并确认关键词真的进了搜索框。
+    ///
+    /// 微信 4.x 的搜索框回显时有时无（同一个窗口，一小时后就能显示关键词，也可能
+    /// 始终只有灰色「搜索」占位文字），所以不能用「框里出现目标名字」判成功：那正是
+    /// 17:30/18:00 报 SEARCH_BOX_NOT_FOUND 的直接原因，而目标恰好是当前聊天时名字
+    /// 又会从标题栏混进裁剪条，变成假通过。这里只看面板状态：Closed 说明面板已被
+    /// 关掉，立刻失败别空转；Results 说明结果分区已经出来；Home 说明还停在首页，
+    /// 此时至少要求面板里已经出现目标名字。
+    fn await_search_effect(&self, target: &str) -> Result<(), String> {
+        let mut seen = String::new();
+        for attempt in 0..6 {
+            util::sleep(if attempt == 0 { 0.7 } else { 0.35 });
+            let (_frame, text) = self.ocr_fraction(
+                0.0,
+                SEARCH_RESULT_TOP,
+                SEARCH_COLUMN_WIDTH,
+                SEARCH_RESULT_BOTTOM - SEARCH_RESULT_TOP,
+            )?;
+            let joined = ocr::normalize(&text.joined_text());
+            seen = clip_text(&joined, 40);
+            let state = search_panel_state(&text);
+            match state {
+                // 面板被 Esc / 失焦关掉了：左栏已经退回会话列表，再等下去也不会
+                // 出现结果；交给调用方重开面板，别在这里空转。
+                PanelState::Closed => {
+                    return Err(format!("搜索面板意外关闭（OCR 识别到「{}」）", seen));
+                }
+                PanelState::Results => return Ok(()),
+                PanelState::Home => {
+                    if joined.contains(target) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Err(format!("OCR 识别到「{}」", seen))
     }
 
     /// 只做「Ctrl+F → 点搜索框 → 输入名字 → 等结果」这一步，不点击任何结果。
@@ -94,42 +231,48 @@ impl Visual {
             return Err(StepError::new("INVALID_CONTACT", "接收者名称不能为空"));
         }
         self.require_foreground()?;
-        util::sleep(0.25);
-        input::send_keys_default("{Ctrl}f")
-            .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
-        util::sleep(0.4);
-        // Ctrl+F 在微信 4.x 已能聚焦搜索框；点占位文字只是兜底，找不到也不盲点。
-        let _ = self.click_search_box();
-        input::send_keys_default("{Ctrl}a{Back}")
-            .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
-        util::sleep(0.15);
-        if !clipboard::set_text(name) {
-            return Err(StepError::new(
-                "CLIPBOARD_TEXT_FAILED",
-                format!("无法把「{}」写入剪贴板", name),
-            ));
-        }
-        input::send_keys_default("{Ctrl}v")
-            .map_err(|error| StepError::new("SEARCH_BOX_NOT_FOUND", error))?;
-        util::sleep(0.9);
-        // 核验搜索框里确实出现了这个名字：否则说明输入跑进了弹窗/聊天输入框，
-        // 后面按坐标点击会点错人，必须在这里就失败。
-        let typed = self
-            .ocr_fraction(0.0, 0.0, 0.60, 0.10)
-            .map(|(_frame, text)| ocr::normalize(&text.joined_text()))
-            .unwrap_or_default();
-        if !typed.contains(&target) {
-            let _ = input::send_keys_default("{Esc}");
-            return Err(StepError::new(
-                "SEARCH_BOX_NOT_FOUND",
-                format!(
-                    "搜索框里没出现「{}」（OCR 识别到「{}」），已中止，避免点到别处或发错人",
+        util::sleep(0.2);
+        // 先关掉可能残留的搜索面板/弹窗，从确定的状态开始；同时清掉上次的搜索词，
+        // 否则「最近在搜」里会留着旧关键词，把这次的成功判据污染掉。
+        let _ = input::send_keys_default("{Esc}");
+        util::sleep(0.2);
+        self.open_search_panel()?;
+        self.require_foreground()?;
+        self.paste_search_query(name)?;
+        // 核验关键词真的进了搜索框、结果也刷新了。判据必须是面板内容：微信 4.x
+        // 的搜索框永远只显示占位文字「搜索」，用「框里有没有名字」判只会误报。
+        match self.await_search_effect(&target) {
+            Ok(()) => Ok(()),
+            Err(first) => {
+                // 粘贴偶尔会被别的程序抢走剪贴板或焦点：清空重来一次再判。
+                log_info!(
+                    TARGET,
+                    "搜索结果里没看到「{}」（{}），清空搜索框重试一次",
                     name,
-                    clip_text(&typed, 40)
-                ),
-            ));
+                    first
+                );
+                // 先确认面板还开着：第一次粘贴可能整体丢了（面板被点掉/窗口失焦），
+                // 此时重新打开面板，保证第二次粘贴只发生在面板确实展开之后。
+                let _ = input::send_keys_default("{Esc}");
+                util::sleep(0.2);
+                self.open_search_panel()?;
+                self.require_foreground()?;
+                let _ = self.paste_search_query(name);
+                match self.await_search_effect(&target) {
+                    Ok(()) => Ok(()),
+                    Err(second) => {
+                        let _ = input::send_keys_default("{Esc}");
+                        Err(StepError::new(
+                            "SEARCH_BOX_NOT_FOUND",
+                            format!(
+                                "搜索框没接住「{}」（{}），已中止，避免点到别处或发错人",
+                                name, second
+                            ),
+                        ))
+                    }
+                }
+            }
         }
-        Ok(())
     }
 
     fn search_contact_step(
@@ -301,9 +444,74 @@ impl Visual {
         }
     }
 
+    /// 粘贴内容 → 核验 → 回车发送。
+    ///
+    /// 粘贴这一步**会偶发落空**（窗口刚切到前台、输入框还没拿到焦点、鼠标点被
+    /// 系统吞掉等），实测 2026-12-14 19:28、19:29 连续两次都是「输入框为空」，
+    /// 而同样的代码在 19:35、19:36 连续成功。一次落空就中止会把偶发问题变成
+    /// 用户看到的发送失败，所以这里按「重新聚焦 + 重新粘贴」重试，只有全部
+    /// 重试都没命中才报错；且**核验通过之前绝不按回车**，避免把内容发错地方。
     fn send_text_step(&self, message: &str) -> Result<(), StepError> {
         self.require_foreground()?;
+        let mut last: Option<StepError> = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                log_info!(
+                    TARGET,
+                    "输入框里没确认到待发送内容，重新聚焦输入框再粘贴一次（第 {} 次尝试）",
+                    attempt + 1
+                );
+                let _ = self.activate();
+                util::sleep(0.2);
+            }
+            match self.paste_and_judge(message, attempt) {
+                Ok(InputVerdict::Confirmed(ratio)) => {
+                    log_info!(TARGET, "输入框内容核验通过: 相似度={:.0}%", ratio * 100.0);
+                    input::send_keys_default("{Enter}")
+                        .map_err(|error| StepError::new("SEND_TEXT_ERROR", error))?;
+                    util::sleep(0.6);
+                    return Ok(());
+                }
+                Ok(verdict) => {
+                    // 先把当前画面拍下来，再做补救动作：清空草稿会把「粘贴落空」
+                    // 和「残留草稿」的现场一起擦掉，事后只剩一张空输入框。
+                    let mut error = input_verdict_error(&verdict);
+                    error.shot = crate::shot::capture_window(self, None)
+                        .ok()
+                        .map(|shot| shot.path);
+                    // 输入框里确实有字、但不是这次要发的（多半是残留草稿）：
+                    // 清空再重试。粘贴落空时输入框本来就是空的，没什么可清。
+                    if matches!(verdict, InputVerdict::Mismatch { .. }) {
+                        let _ = self.clear_input();
+                    }
+                    last = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| {
+            StepError::new(
+                "INPUT_NOT_CONFIRMED",
+                "消息未能确认出现在微信输入框，已中止发送",
+            )
+        }))
+    }
+
+    /// 试一次「聚焦 → 读基线 → 粘贴 → 核验」，返回这一次的判定。
+    ///
+    /// 基线是粘贴前输入框里的文字：裁剪区为了照顾「长文本往上撑开」留得比较高，
+    /// 会把上一条消息气泡一起框进来。有了这份「粘贴前的画面」，才能区分「粘贴
+    /// 成功」和「粘贴落空但裁剪区里本来就有同样的字」——后者恰好是重复发送同一条
+    /// 文案时最容易出现、也最危险的假通过。
+    fn paste_and_judge(&self, message: &str, attempt: usize) -> Result<InputVerdict, StepError> {
         self.focus_input()?;
+        if attempt > 0 {
+            // 上一轮可能已经粘进去一份（只是 OCR 没读到），先全选再粘贴，
+            // 让粘贴顶替选区，避免同一段话被粘成两份。
+            let _ = input::send_keys_default("{Ctrl}a");
+            util::sleep(0.1);
+        }
+        let baseline = self.read_input_text()?;
         if !clipboard::set_text(message) {
             return Err(StepError::new(
                 "CLIPBOARD_TEXT_FAILED",
@@ -312,47 +520,90 @@ impl Visual {
         }
         input::send_keys_default("{Ctrl}v")
             .map_err(|error| StepError::new("SEND_TEXT_ERROR", error))?;
-        util::sleep(0.5);
-        if let Err(error) = self.check_input(message) {
-            let _ = input::send_keys_default("{Ctrl}a{Back}");
-            util::sleep(0.1);
-            return Err(error);
-        }
-        input::send_keys_default("{Enter}")
-            .map_err(|error| StepError::new("SEND_TEXT_ERROR", error))?;
-        util::sleep(0.6);
-        Ok(())
+        util::sleep(0.5 + 0.25 * attempt as f64);
+        self.check_input(message, &baseline)
     }
 
-    fn check_input(&self, expected: &str) -> Result<(), StepError> {
+    /// 读一次输入框裁剪区的文字，返回（原样文本，归一化文本）。
+    ///
+    /// 参数 label 只用于日志，用来区分「粘贴前的基线」和「粘贴后的核验」。
+    fn read_input_crop(&self, label: &str) -> Result<(String, String), StepError> {
         let height = self.rect.height() as f64;
         let top = ((height - INPUT_TOP_OFFSET) / height).clamp(0.0, 1.0);
         let bottom = ((height - INPUT_BOTTOM_OFFSET) / height).clamp(top + 0.001, 1.0);
-        let (_frame, text) = self
-            .ocr_fraction(CONTENT_LEFT, top, 1.0 - CONTENT_LEFT, bottom - top)
+        let (frame, text) = self
+            .ocr_fraction(INPUT_LEFT, top, 1.0 - INPUT_LEFT, bottom - top)
             .map_err(|error| StepError::new("OCR_UNAVAILABLE", error))?;
-        let actual = text.joined_text();
-        let actual_normalized = ocr::normalize(&actual);
-        let expected_normalized = ocr::normalize(expected);
+        let raw = text.joined_text();
+        log_info!(
+            TARGET,
+            "{}: 裁剪区={}x{}（屏幕 {},{}），OCR 识别到「{}」",
+            label,
+            frame.window_width() as i32,
+            frame.window_height() as i32,
+            frame.screen_x,
+            frame.screen_y,
+            clip_text(&raw, 80)
+        );
+        let normalized = ocr::normalize(&raw);
+        Ok((raw, normalized))
+    }
+
+    /// 粘贴前读一次输入框，作为「这次粘贴到底有没有落地」的基线。
+    fn read_input_text(&self) -> Result<String, StepError> {
+        Ok(self.read_input_crop("输入框基线")?.1)
+    }
+
+    /// 读输入框，判断「待发送内容是否已经在里面」。
+    ///
+    /// 只做判断不做处置：空输入框（粘贴落空）和内容不符（残留草稿）需要完全
+    /// 不同的补救动作，由调用方决定怎么重试。
+    ///
+    /// baseline 是粘贴前那次读到的文字。裁剪区为了照顾「长文本往上撑开」留得
+    /// 比较高，会把上一条消息气泡一起框进来，所以「看到目标文字」本身不足以
+    /// 证明粘贴成功——重复发送同一条文案时，气泡里就挂着同样的字。粘贴前后
+    /// 一模一样，说明这些字是粘贴之前就有的，判为没落地。
+    fn check_input(&self, expected: &str, baseline: &str) -> Result<InputVerdict, StepError> {
+        let (actual, actual_normalized) = self.read_input_crop("输入框核验")?;
         if actual_normalized.is_empty() {
-            return Err(StepError::new(
-                "INPUT_NOT_CONFIRMED",
-                "消息未出现在微信输入框（OCR 未识别到内容），已中止发送",
-            ));
+            return Ok(InputVerdict::Empty);
         }
+        if actual_normalized == baseline {
+            return Ok(InputVerdict::Empty);
+        }
+        let expected_normalized = ocr::normalize(expected);
         let ratio = coverage(&expected_normalized, &actual_normalized);
         if ratio < INPUT_MATCH_RATIO {
-            return Err(StepError::new(
-                "INPUT_NOT_CONFIRMED",
-                format!(
-                    "输入框内容与待发送内容不一致（相似度 {:.0}%，OCR 识别到「{}」），已清空草稿并中止发送",
-                    ratio * 100.0,
-                    clip_text(&actual, 80)
-                ),
-            ));
+            return Ok(InputVerdict::Mismatch {
+                ratio,
+                seen: actual,
+            });
         }
-        log_info!(TARGET, "输入框内容核验通过: 相似度={:.0}%", ratio * 100.0);
-        Ok(())
+        Ok(InputVerdict::Confirmed(ratio))
+    }
+}
+
+/// 把「输入框核验没过」翻译成对外错误码和文案。
+///
+/// 调用方只在核验没过时才会走到这里；真拿不到 Confirmed 说明调用方逻辑有 bug，
+/// 这时宁可报一个含糊的失败，也不能把没确认的消息当成发出去了。
+fn input_verdict_error(verdict: &InputVerdict) -> StepError {
+    match verdict {
+        InputVerdict::Confirmed(_) => StepError::new("INPUT_NOT_CONFIRMED", "输入框核验状态异常"),
+        // 粘贴没落地：输入框是空的，没什么可清的。
+        InputVerdict::Empty => StepError::new(
+            "INPUT_NOT_CONFIRMED",
+            "消息未出现在微信输入框（OCR 未识别到内容），已中止发送",
+        ),
+        // 输入框里确实有字，但不是这次要发的（多半是残留草稿）。
+        InputVerdict::Mismatch { ratio, seen } => StepError::new(
+            "INPUT_NOT_CONFIRMED",
+            format!(
+                "输入框内容与待发送内容不一致（相似度 {:.0}%，OCR 识别到「{}」），已清空草稿并中止发送",
+                ratio * 100.0,
+                clip_text(seen, 80)
+            ),
+        ),
     }
 }
 

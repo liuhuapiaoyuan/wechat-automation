@@ -95,13 +95,13 @@
 | `LLM_DECISION_FAILED` | 候选有歧义且大模型调用失败（网络 / HTTP / 返回格式） |
 | `TARGET_VERIFY_FAILED` | 点击后 OCR 读到的顶部标题与目标不符 |
 | `OCR_UNAVAILABLE` | 截图或 OCR 调用失败 |
-| `INPUT_NOT_CONFIRMED` | 粘贴后 OCR 在输入区读不到预期文字 |
+| `INPUT_NOT_CONFIRMED` | 粘贴 3 次后 OCR 在输入区仍读不到预期文字（或读到的与粘贴前基线完全一样，说明粘贴没落地） |
 | `EMPTY_CONTENT` / `INVALID_CONTACT` | 内容为空 / 联系人名为空 |
 | `CLIPBOARD_TEXT_FAILED` / `IMAGE_CLIPBOARD_FAILED` / `FILE_CLIPBOARD_FAILED` | 剪贴板写入失败，与 UIA 路径同名同义 |
 | `IMAGE_URL_NOT_IMAGE` / `IMAGE_DOWNLOAD_FAILED` | 图片 URL 不是图片 / 下载失败 |
 | `SEND_TEXT_ERROR` / `SEND_IMAGE_ERROR` / `SEND_FILE_ERROR` | 视觉发送流程内部异常 |
 
-视觉模式的原则与 UIA 路径一致：**任何一次核验不过都中止**。它比 UIA 多两次 OCR 核验（标题、输入框），因为看不到控件树就只剩「肉眼」这一道保险。
+视觉模式的原则与 UIA 路径一致：**任何一次核验不过都中止**（唯一的例外是「粘贴没落地」——那是焦点问题不是内容问题，会重新聚焦再粘，最多 3 次，仍不过就中止，绝不回车）。它比 UIA 多两次 OCR 核验（标题、输入框），因为看不到控件树就只剩「肉眼」这一道保险。输入框核验每次要读两遍：粘贴前一遍当基线，粘贴后一遍比对，否则重复发送同一条文案时上一条气泡会让核验假通过。
 
 中文提示文本沿用原版，例如：
 
@@ -137,7 +137,7 @@
 
 1. `EnumWindows` 找微信主窗口（`Qt*` 类名 + 标题「微信」，或 `WeChatMainWndForPC`），必要时回退到 UIA 元素的 `NativeWindowHandle`；窗口被最小化到托盘时句柄仍在，允许隐藏窗口。
 2. `ShowWindow` + `SetForegroundWindow` 最多 4 次；仍不在前台就 `WINDOW_NOT_FOREGROUND` / `VISUAL_UNAVAILABLE` 中止，绝不把按键发给别的程序。
-3. `Ctrl+F` → `Ctrl+A` `Back` → 剪贴板写入名称 → `Ctrl+V` → 截屏 → OCR：微信内置引擎按原图识别（默认 1x），系统引擎默认 4 倍双三次放大；`config.json` 的 `ocr_engine` / `ocr_scale` 可改。
+3. 先发 `Esc` 收掉残留面板 → OCR 顶部区域找一条文字并**点它**当作搜索框（`Ctrl+F` 在 4.x 上经常不生效，只作第二手段）；**没识别到文字这一轮就不点击、更不粘贴**（焦点还在聊天输入框时发 `Ctrl+V` 会把名字打进聊天框）→ OCR 判面板三态（`Closed` / `Home` / `Results`，最多 3 次，失败即 `SEARCH_BOX_NOT_FOUND`）→ `Ctrl+A` `Back` → 剪贴板写入名称 → `Ctrl+V` → 截屏 → OCR 再判三态：`Results` 通过；`Home` 时要求面板里已出现目标名字；`Closed` 立刻失败重来，不空转。微信内置引擎按原图识别（默认 1x），系统引擎默认 4 倍双三次放大；`config.json` 的 `ocr_engine` / `ocr_scale` 可改。注意 4.x 的搜索框**回显时有时无**（可能永远只有灰色「搜索」占位符），所以判据只能是面板内容，不能是输入框。
 4. 候选抽取不是“全图找最像”，而是先按 OCR 分区标题（最常用 / 群聊 / 联系人 / 功能 / 聊天记录 / 收藏 / 搜索网络结果）分区：只保留会话区的行，要求行首 x 落在 `[0.145W, 0.30W]`（可一次排除搜索框回显、分区标题与全部网页建议），并剔除「查看全部」、时间戳、「共 N 条」、`【…】` 预览摘要与省略号截断行；遇到「搜索网络结果」后直接截断其后的所有行。
 5. 打分顺序：归一化逐字相等 = 1.0 → 候选以输入开头（输入是候选前缀，如 `双源-ERP` → `双源-ERP/WMS开发`）0.88~0.98 → 候选包含输入 0.86 → 相似度 ≥ 0.8 → 其余 0。唯一强候选（≥ 0.88）直接选用；多个候选时若配置了 `llm` 段则调用大模型（`src/llm.rs`，只返回 candidate index），否则 `AMBIGUOUS_CONTACT` 安全取消。候选池优先排除「聊天记录」分区，避免点开「搜索聊天记录」窗口。
 6. 点击候选行中心 → 等 0.7 秒 → OCR 顶部标题区（从 0.28W 起，避免切掉第一个字）→ 与**选定候选的名字**比对（相等 / 包含 / 相似度 ≥ 0.7）；大模型的决议同样不能跳过这一步。

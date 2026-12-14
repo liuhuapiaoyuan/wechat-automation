@@ -238,10 +238,10 @@ MCP 对应：`wechat_screenshot {search?}` → 宿主看 `path` 指向的图 →
 | `CONTACT_NOT_FOUND` | 搜索里没有该会话 | 换完整名称；先手动确认微信里确实存在 |
 | `AMBIGUOUS_CONTACT` | 多个相近候选 | 看 `candidates`，换全名或问用户；禁止连猜 |
 | `TARGET_VERIFY_FAILED` / `TARGET_MISMATCH_ABORT` | 点开后标题不符 / 发送前被切走 | 界面状态问题：确认没人正操作微信、无弹窗，再试一次；不要写死重试循环 |
-| `SEARCH_BOX_NOT_FOUND` / `CHAT_INPUT_NOT_FOUND` | 找不到搜索框/输入框 | 4.x 会自动转视觉；仍失败跑 `doctor` 看控件树 |
+| `SEARCH_BOX_NOT_FOUND` / `CHAT_INPUT_NOT_FOUND` | 视觉模式顶部找不到搜索框文字、或点了 3 次面板都没展开（三态判据 `Closed`/`Home`/`Results`；或 UIA 拿不到控件） | 该错误保证没往聊天输入框粘贴过内容，可直接重试。看错误里的 OCR 文字：窗口被拖窄/有弹窗挡住就恢复窗口再试；4.x 会自动转视觉，仍失败跑 `doctor` 看控件树。注意会话列表里出现「公众号」「群聊」这类同名会话时旧版本会误判面板已开（2026-12-14 已修） |
 | `VISUAL_UNAVAILABLE` / `OCR_UNAVAILABLE` | 视觉/OCR 不可用 | `bundle` 生成离线 OCR 包；或让用户手动发 |
 | `WINDOW_NOT_FOREGROUND` | 微信切不到前台 | 有程序抢焦点（如全屏游戏），让用户处理后再试 |
-| `INPUT_NOT_CONFIRMED` | 粘贴后内容核验失败 | 输入法/焦点问题，重试一次，仍失败改用短文本 |
+| `INPUT_NOT_CONFIRMED` | 粘贴 3 次都没进输入框（或输入框内容与粘贴前一样，说明没落地） | 焦点/输入法问题；全程未回车。可直接重试；频繁出现先排除其他自动化抢焦点，并确认微信在前台 |
 | `FILE_NOT_FOUND` | 文件不存在 | 确认绝对路径与权限 |
 | `IMAGE_DOWNLOAD_FAILED` / `IMAGE_URL_NOT_IMAGE` | 图片下载失败/不是图片 | 改发本地图片 |
 | `BUSY` | 上一次操作还没结束 | 等 1–2 秒再试，不要并发 |
@@ -366,7 +366,7 @@ wechat-automation.exe doctor windows    :: 列出所有微信窗口
 | 微信在托盘/最小化 | 视觉模式自动 `ShowWindow(SW_RESTORE)`；UIA 模式建议先手动还原 |
 | 首次读很慢 | 正常（提取密钥 + 解密）。之后走缓存；`keys` 可手动刷新 |
 | 发送总在「切换前台」失败 | 有程序抢焦点；关闭全屏应用/输入法候选框 |
-| 视觉发送报 `CONTACT_NOT_FOUND`，候选全是当前会话列表 | 搜索框没点开（窗口被拖得很窄时灰色占位符「搜索」识别不到）。新版本会按几何位置兜底点击；仍失败就把微信窗口拉宽到 900px 以上再试 |
+| 视觉发送报 `CONTACT_NOT_FOUND`，候选全是当前会话列表 | 搜索框没点开（窗口被拖得很窄时顶部那行字识别不到）。新版本绝不按几何位置盲点，只会重试并重新校验面板；连续失败就把微信窗口拉宽到 900px 以上再试 |
 | 视觉发送报 `SEARCH_BOX_NOT_FOUND` | 拿不到微信窗口尺寸；还原窗口（不要最小化）后重试 |
 | 中文乱码 | 终端用 UTF-8；PowerShell 5.1 下脚本无 BOM、可执行部分纯 ASCII |
 | OCR 慢 | `bundle` 生成离线包（微信内置 OCR 优先，约 1–2 秒/条）；系统 OCR 回退更慢 |

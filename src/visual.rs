@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::capture::{capture_rect, Image};
 use crate::llm::{self, LlmConfig};
 use crate::ocr::{self, OcrText};
-use crate::util;
 use crate::send::{MatchInfo, SendResult};
+use crate::util;
 use crate::win::{self, HWND, RECT};
 
 const TARGET: &str = "visual";
@@ -85,6 +85,13 @@ const MAX_LLM_CANDIDATES: usize = 8;
 const INPUT_TOP_OFFSET: f64 = 195.0;
 /// 输入框底部工具栏距窗口底部的距离（像素），用于把工具栏排除出 OCR 区域。
 const INPUT_BOTTOM_OFFSET: f64 = 40.0;
+/// 输入框核验裁剪区的左边界（窗口宽度比例）。
+///
+/// 不能直接用 CONTENT_LEFT(0.30)：实测输入框里的正文从 0.297W 左右起笔，
+/// 从 0.30W 裁会把第一个字切掉一半，OCR 读出来是「ROBE-1936」这种缺字结果
+/// （2026-12-14 19:36 实测）。0.285W 仍在聊天区分隔线右侧，不会把左侧会话
+/// 列表带进来。
+const INPUT_LEFT: f64 = 0.285;
 /// 粘贴前点击输入框的位置：窗口宽度比例 + 距窗口底部像素（落在文本区内，避开工具栏）。
 const INPUT_CLICK_X: f64 = 0.55;
 const INPUT_CLICK_OFFSET: f64 = 120.0;
@@ -347,6 +354,90 @@ fn is_web_echo(normalized: &str, target: &str) -> bool {
             .strip_prefix(*prefix)
             .is_some_and(|rest| rest == target)
     })
+}
+
+/// 左栏当前的样子：会话列表，还是搜索面板（以及面板里有没有结果）。
+///
+/// 必须是三态而不是 bool。微信 4.x 关闭搜索面板时，左栏就是普通会话列表，而
+/// 会话列表里本来就可能有「公众号」「群聊」「联系人」这类名字——用分区标题判
+/// 「面板开没开」会把关闭状态判成打开：2026-12-14 19:06 实测过一次，判据被
+/// 会话列表里那行「公众号」骗过，随后 Ctrl+A / Ctrl+V 落进聊天输入框，把联系人名
+/// 打进了群聊的输入框（只差一个回车）。所以锚点只认面板独有、会话列表绝不会有
+/// 的字样，且必须从行首开始匹配。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelState {
+    /// 面板没展开，左栏是普通会话列表。
+    Closed,
+    /// 面板展开，但还没出现这次搜索的结果痕迹（多半停在「最近在搜」首页）。
+    Home,
+    /// 面板展开且已经渲染出这次搜索的结果。
+    Results,
+}
+
+impl PanelState {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            PanelState::Closed => "面板没展开",
+            PanelState::Home => "面板已展开但还没出结果",
+            PanelState::Results => "已显示搜索结果",
+        }
+    }
+}
+
+/// 面板锚点的长度上限。
+///
+/// 锚点都是「最常用」「包含:xx」这类短标签。OCR 会把一整行拼成长句，开头碰巧
+/// 撞上锚点也不能算面板证据——会话列表的消息预览可以很长。
+const PANEL_MARKER_MAX_CHARS: usize = 24;
+
+/// 这一行够不够短，短到可以当面板标签看。
+fn short_panel_line(normalized: &str) -> bool {
+    normalized.chars().count() <= PANEL_MARKER_MAX_CHARS
+}
+
+/// 有搜索结果时才会出现的锚点（「查看全部(N)」「没有找到」「最常用」标题、
+/// 群聊行的「包含:关键词」副标题）。
+fn panel_results_marker(normalized: &str) -> bool {
+    const MARKERS: [&str; 3] = ["最常用", "查看全部", "没有找到"];
+    if !short_panel_line(normalized) {
+        return false;
+    }
+    if MARKERS.iter().any(|marker| normalized.starts_with(marker)) {
+        return true;
+    }
+    // 群聊结果行的副标题形如「包含:大头壳麻麻」，冒号是面板独有的格式；
+    // 会话列表的消息预览不会带这个冒号。
+    normalized.starts_with("包含:") || normalized.starts_with("包含：")
+}
+
+/// 只要搜索面板展开就会出现、会话列表里不会出现的锚点。
+fn panel_open_marker(normalized: &str) -> bool {
+    const OPEN: [&str; 5] = [
+        "搜索网络",
+        "网络查找",
+        "最近在搜",
+        "最近搜索",
+        "文章公众号视频号",
+    ];
+    short_panel_line(normalized) && OPEN.iter().any(|marker| normalized.starts_with(marker))
+}
+
+/// 判断左栏是会话列表还是搜索面板，以及面板里有没有这次搜索的结果。
+pub(crate) fn search_panel_state(text: &OcrText) -> PanelState {
+    let mut open = PanelState::Closed;
+    for line in &text.lines {
+        let normalized = line.normalized();
+        if normalized.is_empty() {
+            continue;
+        }
+        if panel_results_marker(&normalized) {
+            return PanelState::Results;
+        }
+        if panel_open_marker(&normalized) {
+            open = PanelState::Home;
+        }
+    }
+    open
 }
 
 /// 给候选打分：逐字相等最高；「输入是候选的前缀」次之（双源-ERP → 双源-ERP/WMS开发）；
@@ -848,7 +939,6 @@ impl Visual {
     }
 }
 
-
 /// 视觉模式是否可用（OCR 引擎 + 微信窗口）。
 pub fn available() -> bool {
     ocr::ready() && win::find_wechat_window().is_some()
@@ -937,6 +1027,16 @@ impl StepError {
         result.shot = self.shot;
         result
     }
+}
+
+/// 输入框核验的结论：决定失败后该「重贴」还是「先清空再重贴」。
+enum InputVerdict {
+    /// 待发送内容已经在输入框里（附相似度），可以按回车了。
+    Confirmed(f64),
+    /// 输入框是空的：粘贴压根没落地，重贴即可。
+    Empty,
+    /// 输入框里有别的字（多为残留草稿），必须先清空。
+    Mismatch { ratio: f64, seen: String },
 }
 
 /// 该错误值得附带窗口截图吗？（给宿主的多模态模型看）
@@ -1081,16 +1181,9 @@ fn clip_text(text: &str, limit: usize) -> String {
     out
 }
 
-
 // ---------------------------------------------------------------------------
 // ocr 子命令：把窗口/图片交给系统 OCR，打印文字及其坐标，便于调参。
 // ---------------------------------------------------------------------------
-
-
-
-
-
-
 
 #[cfg(test)]
 mod tests {
@@ -1150,6 +1243,73 @@ mod tests {
             },
             words: Vec::new(),
         }
+    }
+    fn text_of(lines: Vec<crate::ocr::OcrLine>) -> crate::ocr::OcrText {
+        crate::ocr::OcrText {
+            text: String::new(),
+            lines,
+        }
+    }
+
+    #[test]
+    fn search_panel_state_separates_closed_open_and_home() {
+        // 面板关闭（会话列表）：只有会话名和时间戳，没有任何面板锚点。
+        // 这正是 17:30/18:00 失败时截图的样子。
+        let closed = text_of(vec![
+            ocr_line("双源-ERP/WMS开发", 92.0, 97.0, 120.0),
+            ocr_line("昨天17:14", 237.0, 97.0, 70.0),
+            ocr_line("AI 智慧课件反馈 (10)", 92.0, 128.0, 140.0),
+            ocr_line("大头壳麻麻", 92.0, 159.0, 80.0),
+            ocr_line("3️⃣0️⃣6️⃣数学群", 92.0, 190.0, 90.0),
+        ]);
+        assert_eq!(search_panel_state(&closed), PanelState::Closed);
+
+        // 面板展开且关键词已生效（m00308 实拍）：最常用标题、目标行、群聊「包含:」。
+        let open = text_of(vec![
+            ocr_line("最常用", 92.0, 89.0, 40.0),
+            ocr_line("大头壳麻麻", 130.0, 110.0, 80.0),
+            ocr_line("群聊", 92.0, 190.0, 40.0),
+            ocr_line("郭家传达室", 130.0, 211.0, 80.0),
+            ocr_line("包含:大头壳麻麻", 130.0, 232.0, 110.0),
+        ]);
+        assert_eq!(search_panel_state(&open), PanelState::Results);
+
+        // 面板刚点开、关键词还没进去：「最近在搜」首页，不能当成搜索成功。
+        let home = text_of(vec![
+            ocr_line("最近在搜", 92.0, 89.0, 60.0),
+            ocr_line("智慧课件反馈", 130.0, 110.0, 100.0),
+        ]);
+        assert_eq!(search_panel_state(&home), PanelState::Home);
+    }
+
+    #[test]
+    fn closed_chat_list_is_never_mistaken_for_open_panel() {
+        // 2026-12-14 19:06 的真实回归：会话列表里有一行就叫「公众号」，旧判据用
+        // 分区标题认面板，把关闭状态当成打开，随后把联系人名粘进了聊天输入框。
+        // 会话名「群聊」「联系人」「聊天记录」「功能」「收藏」同理。
+        let chat_list = text_of(vec![
+            ocr_line("CPU", 92.0, 97.0, 30.0),
+            ocr_line("双源Agent开发群", 92.0, 128.0, 110.0),
+            ocr_line("群聊", 92.0, 159.0, 40.0),
+            ocr_line("联系人", 92.0, 190.0, 45.0),
+            ocr_line("聊天记录", 92.0, 221.0, 60.0),
+            ocr_line("功能", 92.0, 252.0, 30.0),
+            ocr_line("收藏", 92.0, 283.0, 30.0),
+            ocr_line("公众号", 92.0, 314.0, 45.0),
+            ocr_line("林晓暄", 92.0, 345.0, 45.0),
+            ocr_line("郭家传达室", 92.0, 376.0, 75.0),
+            ocr_line("大头壳麻麻：下次来煮火锅", 92.0, 407.0, 150.0),
+        ]);
+        assert_eq!(search_panel_state(&chat_list), PanelState::Closed);
+
+        // 消息预览以「包含」开头（没有冒号）时也不能当面板证据。
+        let preview = text_of(vec![ocr_line(
+            "包含这些文件的压缩包已发送",
+            92.0,
+            97.0,
+            150.0,
+        )]);
+        assert_eq!(search_panel_state(&preview), PanelState::Closed);
     }
 
     #[test]
