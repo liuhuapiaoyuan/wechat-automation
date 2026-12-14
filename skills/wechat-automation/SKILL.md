@@ -61,7 +61,7 @@ description: 通过本机已登录的 Windows 微信 PC 客户端（4.x 优先�
 
 ## 2. 读：未读、会话、聊天记录、联系人
 
-**只读，不改变微信状态**：不标记已读、不打开聊天窗口、不回执。读取的是数据库副本（`%LOCALAPPDATA%\wechat-automation\wcdb-cache\`），原库不动。
+**只读，不改变微信状态**：不标记已读、不打开聊天窗口、不回执。读取的是数据库缓存副本（`%LOCALAPPDATA%\wechat-automation\db_cache\`），原库不动。
 
 ### 2.1 未读（最常用）
 

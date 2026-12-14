@@ -158,7 +158,7 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「�
 
 ### 3.5 配置与日志
 
-- 配置键、类型、默认值与 Python 版完全相同（见 `README.md` 的配置表）。
+- 配置键、类型、默认值与 Python 版完全相同（见 [guide/config.md](guide/config.md) 的配置表）。
 - 日志级别名（`DEBUG` / `INFO` / `WARNING` / `ERROR`）、模块标签（如 `TARGET`）与原版一致，便于直接对照两边日志。
 - 唯一的语义差异是**配置文件查找顺序**：Rust 版会依次尝试 `$WECHAT_AUTOMATION_CONFIG`、可执行文件目录、最多三级父目录、最后才是当前工作目录 `./config.json`，而不是固定读仓库根目录（exe 目录优先，避免从无关目录启动时读错配置）。这样从 `target\debug` / `target\release` 直接运行也能找到仓库根配置。日志文件跟随实际加载的配置。
 - 新增 `init` 子命令，`serve` 在缺少配置时也会自动生成（随机 32 位 hex token）并打印，等价于原版 `copy config.json.example config.json` + 手工填 token。

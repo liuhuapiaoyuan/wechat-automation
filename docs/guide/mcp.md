@@ -5,7 +5,7 @@ stdin 读换行分隔的 JSON-RPC 2.0 请求，stdout 只写协议响应，日�
 
 - 写能力：发文本 / 图片 / 文件（复用 `wechat::Controller` 与 `visual`）；
 - 读能力：密钥只读提取、会话列表、未读消息、历史消息、联系人搜索（复用 `wcdb`）；
-- 设计取舍与数据模型见 [MCP_DESIGN.md](MCP_DESIGN.md)。
+- 设计取舍与数据模型见 [../design/mcp-server.md](../design/mcp-server.md)。
 
 ---
 
@@ -49,6 +49,7 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 | `wechat_get_attachment` | `chat`, `local_id?`, `out_dir?` | `{chat_id,local_id,type,title,sender,timestamp,scheme,file,thumbnail,files[]{role,path,format,bytes},source,note}`：图片解密 `.dat` 后落盘，视频/文件给真实路径 |
 | `wechat_search_contacts` | `query?`, `limit?`(1-200, 默认 20) | `{count,contacts:[{chat_id,display_name,nick_name,remark,alias,is_group}]}` |
 | `wechat_extract_keys` | `out_path?` | `{ok,code,message,matched,total,pids,elapsed_ms,keys_file}`，**不返回密钥内容** |
+| `wechat_screenshot` | `search?`, `region?{x,y,width,height}` | `{ok,path,width,height,window,region,message,next}`：**只截图不识别**，看图交给宿主的多模态模型 |
 
 ### 未读数字段怎么读
 
@@ -94,7 +95,7 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 
 关闭自动提取：`config.json` 里 `"mcp": {"db": {"auto_extract": false}}`。
 
-缓存位于 `%LOCALAPPDATA%\wechat-automation\wcdb-cache\`（明文副本 + `.meta.json` 校验和/版本号，源库变化自动重建）。**从不修改微信原库。**
+缓存位于 `%LOCALAPPDATA%\wechat-automation\db_cache\`（明文副本 + `.meta.json` 校验和/版本号，源库变化自动重建）。**从不修改微信原库。**
 
 ---
 
@@ -137,3 +138,11 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 2. 发送失败先看 `backend` 与 `code`；`candidates` 列出相近会话，换更精确的名字重试；
 3. 读库失败看 `local_db.keys_file` 是否存在，必要时 `wechat-automation keys --json` 重跑；
 4. 详细 UIA 树：`wechat-automation doctor wx 3 200`；OCR/视觉：`wechat-automation ocr --window --lines`。
+
+---
+
+## 7. 相关
+
+- [skill.md](skill.md) — 用 `npx skills add` 一次性装好技能 + exe（推荐）
+- [../design/mcp-server.md](../design/mcp-server.md) — 协议、工具面与分期的设计文档
+- [troubleshooting.md](troubleshooting.md) — 全部错误码与症状处置
