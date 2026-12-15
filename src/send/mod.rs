@@ -12,6 +12,11 @@ pub mod dispatch;
 pub mod paths;
 pub mod result;
 
-pub use dispatch::{dispatch, probe_uia, run_visual, Kind, Mode};
+pub use dispatch::{dispatch, Kind, Mode};
+#[cfg(windows)]
+pub use dispatch::{probe_uia, run_visual};
+#[cfg(windows)]
 pub use paths::resolve_local_file;
-pub use result::{MatchInfo, SendResult};
+pub use result::SendResult;
+#[cfg(windows)]
+pub use result::MatchInfo;

@@ -5,6 +5,7 @@
 //! 在缺少 config.json 时自动生成一份随机 token 的配置并打印出来。
 
 use crate::config;
+#[cfg(windows)]
 use crate::win;
 use std::path::{Path, PathBuf};
 
@@ -69,6 +70,9 @@ pub fn ensure() -> Result<Bootstrap, String> {
 pub fn default_path() -> PathBuf {
     let env_override = std::env::var("WECHAT_AUTOMATION_CONFIG").ok();
     let cwd = std::env::current_dir().ok();
+    #[cfg(target_os = "linux")]
+    let state = crate::platform::linux::paths::config_dir();
+    #[cfg(not(target_os = "linux"))]
     let state = config::state_dir();
     let exe_dir = std::env::current_exe()
         .ok()
@@ -113,7 +117,25 @@ fn default_path_from(
 /// 生成 32 位十六进制 token（16 字节随机数）。
 pub fn generate_token() -> String {
     let mut bytes = [0u8; 16];
-    if !win::random_bytes(&mut bytes) {
+    let random_ok: bool;
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read;
+        let mut ok = false;
+        if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+            ok = file.read_exact(&mut bytes).is_ok();
+        }
+        random_ok = ok;
+    }
+    #[cfg(windows)]
+    {
+        random_ok = win::random_bytes(&mut bytes);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        random_ok = false;
+    }
+    if !random_ok {
         // 极少数情况下 BCryptGenRandom 不可用：退化为时间 + PID 混合，
         // 仍然保证每次启动 token 不同（并记录警告）。
         log_warn!(TARGET, "系统随机数不可用，token 退化为时间戳派生值");
@@ -170,10 +192,25 @@ pub fn write_config(path: &Path, port: u16, force: bool) -> Result<Option<String
     let body = config_body(&token, port);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
+            #[cfg(target_os = "linux")]
+            {
+                if crate::platform::linux::paths::config_dir().as_deref() == Some(parent) {
+                    crate::platform::linux::fs::ensure_private_dir(parent)
+                        .map_err(|err| format!("创建配置目录失败: {}", err))?;
+                } else {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|err| format!("创建配置目录失败: {}: {}", parent.display(), err))?;
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             std::fs::create_dir_all(parent)
                 .map_err(|err| format!("创建配置目录失败: {}: {}", parent.display(), err))?;
         }
     }
+    #[cfg(target_os = "linux")]
+    crate::platform::linux::fs::write_private(path, body.as_bytes())
+        .map_err(|err| format!("写入配置文件失败: {}", err))?;
+    #[cfg(not(target_os = "linux"))]
     std::fs::write(path, body)
         .map_err(|err| format!("写入配置文件失败: {}: {}", path.display(), err))?;
     Ok(Some(token))

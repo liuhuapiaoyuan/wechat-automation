@@ -368,7 +368,7 @@ pub const VK_OEM_7: u8 = 0xDE;
 // ---------------------------------------------------------------------------
 // user32
 // ---------------------------------------------------------------------------
-#[link(name = "user32")]
+#[cfg_attr(windows, link(name = "user32"))]
 extern "system" {
     pub fn GetCursorPos(point: *mut POINT) -> BOOL;
     pub fn SetCursorPos(x: i32, y: i32) -> BOOL;
@@ -410,7 +410,7 @@ extern "system" {
 // ---------------------------------------------------------------------------
 // kernel32
 // ---------------------------------------------------------------------------
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     pub fn Sleep(ms: u32);
     pub fn SetConsoleOutputCP(cp: UINT) -> BOOL;
@@ -457,7 +457,7 @@ extern "system" {
 // ---------------------------------------------------------------------------
 // advapi32 (installation path discovery)
 // ---------------------------------------------------------------------------
-#[link(name = "advapi32")]
+#[cfg_attr(windows, link(name = "advapi32"))]
 extern "system" {
     pub fn RegOpenKeyExW(
         key: HKEY,
@@ -480,7 +480,7 @@ extern "system" {
 // ---------------------------------------------------------------------------
 // ole32 / oleaut32
 // ---------------------------------------------------------------------------
-#[link(name = "ole32")]
+#[cfg_attr(windows, link(name = "ole32"))]
 extern "system" {
     pub fn CoInitializeEx(reserved: *mut c_void, mode: u32) -> i32;
     pub fn CoUninitialize();
@@ -494,7 +494,7 @@ extern "system" {
     pub fn CoTaskMemFree(ptr: *mut c_void);
 }
 
-#[link(name = "oleaut32")]
+#[cfg_attr(windows, link(name = "oleaut32"))]
 extern "system" {
     pub fn SysAllocString(src: *const u16) -> *mut u16;
     pub fn SysFreeString(src: *mut u16);
@@ -528,7 +528,7 @@ pub const SO_REUSEADDR: i32 = 0x0004;
 pub const INVALID_SOCKET: SOCKET = usize::MAX;
 pub const SOCKET_ERROR: i32 = -1;
 
-#[link(name = "ws2_32")]
+#[cfg_attr(windows, link(name = "ws2_32"))]
 extern "system" {
     pub fn WSAStartup(version: u16, data: *mut WSADATA) -> i32;
     pub fn WSACleanup() -> i32;
@@ -556,7 +556,7 @@ pub const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x20000000;
 pub const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
 pub const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: u32 = 0;
 
-#[link(name = "winhttp")]
+#[cfg_attr(windows, link(name = "winhttp"))]
 extern "system" {
     pub fn WinHttpOpen(
         agent: LPCWSTR,
@@ -632,7 +632,7 @@ pub const PIXEL_FORMAT_24BPP_RGB: i32 = 0x00021808;
 /// 32bpp with the alpha channel ignored (screen captures come back with 0 alpha).
 pub const PIXEL_FORMAT_32BPP_RGB: i32 = 0x000D200B;
 
-#[link(name = "gdiplus")]
+#[cfg_attr(windows, link(name = "gdiplus"))]
 extern "system" {
     pub fn GdiplusStartup(
         token: *mut usize,
@@ -1062,7 +1062,7 @@ pub struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
     pub peak_job_memory_used: usize,
 }
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     pub fn CloseHandle(object: HANDLE) -> BOOL;
     /// 跨进程命名互斥量：MCP / serve / send 三个入口共用一把发送锁。
@@ -1149,7 +1149,7 @@ pub fn install_ctrl_handler() -> bool {
 // ---------------------------------------------------------------------------
 pub const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x00000002;
 
-#[link(name = "bcrypt")]
+#[cfg_attr(windows, link(name = "bcrypt"))]
 extern "system" {
     pub fn BCryptGenRandom(algorithm: HANDLE, buffer: *mut u8, buffer_len: u32, flags: u32) -> i32;
 }
@@ -1214,7 +1214,7 @@ pub struct BITMAPINFO {
 
 pub type WNDENUMPROC = Option<unsafe extern "system" fn(hwnd: HWND, lparam: isize) -> BOOL>;
 
-#[link(name = "user32")]
+#[cfg_attr(windows, link(name = "user32"))]
 extern "system" {
     pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     pub fn GetDC(hwnd: HWND) -> HDC;
@@ -1224,12 +1224,12 @@ extern "system" {
     pub fn EnumWindows(cb: WNDENUMPROC, lparam: isize) -> BOOL;
 }
 
-#[link(name = "dwmapi")]
+#[cfg_attr(windows, link(name = "dwmapi"))]
 extern "system" {
     pub fn DwmGetWindowAttribute(hwnd: HWND, attr: u32, value: *mut c_void, size: u32) -> i32;
 }
 
-#[link(name = "gdi32")]
+#[cfg_attr(windows, link(name = "gdi32"))]
 extern "system" {
     pub fn CreateCompatibleDC(dc: HDC) -> HDC;
     pub fn CreateCompatibleBitmap(dc: HDC, width: i32, height: i32) -> HBITMAP;

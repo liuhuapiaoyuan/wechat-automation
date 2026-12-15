@@ -162,6 +162,7 @@ fn spawn_monitor(config: &Config) -> Option<Child> {
     }
 }
 
+#[cfg(windows)]
 fn assign_monitor_to_job(child: Option<&Child>) -> Option<win::HANDLE> {
     use std::os::windows::io::AsRawHandle;
 
@@ -177,6 +178,12 @@ fn assign_monitor_to_job(child: Option<&Child>) -> Option<win::HANDLE> {
         win::close_handle(job);
         None
     }
+}
+
+/// Linux 版 v1 不启动后台 monitor；Windows 的 Job Object 边界保持原样。
+#[cfg(not(windows))]
+fn assign_monitor_to_job(_child: Option<&Child>) -> Option<()> {
+    None
 }
 
 fn kill_monitor(child: &mut Option<Child>) {

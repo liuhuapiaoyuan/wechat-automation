@@ -2,14 +2,15 @@
 
 # wechat-automation
 
-**让 AI Agent 直接操作你本机已登录的 Windows 微信。**
+**让 AI Agent 直接操作你本机已登录的 Windows 或 Ubuntu 微信。**
 
-读未读 · 读聊天记录 · 取图片与附件 · 发文本/图片/文件
+读未读 · 读聊天记录 · 取图片与附件 · 发文本/图片/文件（平台能力见下）
 
 [![CI](https://github.com/liuhuapiaoyuan/wechat-automation/actions/workflows/ci.yml/badge.svg)](https://github.com/liuhuapiaoyuan/wechat-automation/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/liuhuapiaoyuan/wechat-automation?color=blue)](https://github.com/liuhuapiaoyuan/wechat-automation/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#环境要求)
+[![Linux](https://img.shields.io/badge/platform-Ubuntu%2022.04%20%7C%2024.04%20x64-E95420.svg)](#环境要求)
 [![WeChat](https://img.shields.io/badge/WeChat-4.x%20%7C%203.x-07C160.svg)](#兼容性与边界)
 
 ```powershell
@@ -17,6 +18,8 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
 ```
 
 装完这句，你的 Agent 就会用微信了 —— 不需要 Python、不需要 Rust、不需要 Node 运行时。
+
+> **平台范围**：Windows 完整支持；Ubuntu 22.04 / 24.04 x64 的 v1 支持读库、附件、文本发送、X11 截图与 HTTP serve，**暂不支持**发图片/文件、视觉 / OCR 发送、`monitor` / `ocr` / `bundle`。详见 [Ubuntu 指南](docs/guide/linux.md)（含尚未完成的真机 M0 验证状态）。
 
 </div>
 
@@ -28,10 +31,10 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
 
 这个项目换了个思路，**只做两件不越界的事**：
 
-- **读**：微信本地库是加密 SQLite。我们用系统自带的 `bcrypt.dll` / `winsqlite3.dll` 解密**副本**再查询——原库只读，一个字节都不写。
+- **读**：微信本地库是加密 SQLite。Windows 用系统自带的 `bcrypt.dll` / `winsqlite3.dll`，Ubuntu 运行时加载 `libcrypto.so.3`（OpenSSL）与 `libsqlite3.so.0`，都是解密**副本**再查询——原库只读，一个字节都不写。
 - **写**：发消息就老老实实操作官方客户端——搜索会话、核验目标、粘贴内容、回车。
 
-所以它是**一个不到 2 MB 的 exe**，没有运行时依赖，直接把微信当 GUI 用，而不是当协议来破解。
+所以 Windows 版是**一个不到 2 MB 的 exe**；Ubuntu 版也是单个可执行文件，但依赖系统 OpenSSL、SQLite 等共享库（见[环境要求](#环境要求)）。两者都不带解释器，直接把微信当 GUI 用，而不是当协议来破解。
 
 ## 功能
 
@@ -46,6 +49,8 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
 | | 发图片 | `wechat_send_image` | 本地文件或 URL |
 | | 发文件 | `wechat_send_file` | 任意本地文件，走微信「发送文件」 |
 | **看** | 截图 | `wechat_screenshot` | 只截图、不识别：把图交给宿主的多模态模型看清楚界面 |
+
+> 上表是 Windows 完整能力。Ubuntu v1 仅支持读类全部、`wechat_send_text` 与 X11 `wechat_screenshot`；`wechat_send_image` / `wechat_send_file` 会返回 `SEND_KIND_UNSUPPORTED`，不会操作界面。
 
 同一套能力有三种入口：**MCP 工具**（给 Agent）、**HTTP API**（给后台服务）、**CLI**（给人调试）。语义一致，错误码共用。
 
@@ -68,7 +73,7 @@ Agent 装上这个技能之后，你可以直接说人话：
 > 「**把这个报表发给财务和老板。**」
 > 一次提交多个接收者，队列按间隔逐条发送。
 
-除了对话场景，也可以当**基础设施**用：值班告警推微信（`monitor` + WPush）、内部系统通知（`serve` 的 HTTP API）、CI 完成后给相关人报个信。
+除了对话场景，也可以当**基础设施**用（Windows）：值班告警推微信（`monitor` + WPush）、内部系统通知（`serve` 的 HTTP API）、CI 完成后给相关人报个信。
 
 ## 安装
 
@@ -100,6 +105,23 @@ npx skills update wechat-automation -g -y
 ```
 
 想看装到哪、装了什么，用 `npx skills add liuhuapiaoyuan/wechat-automation --list`。完整说明见 [docs/guide/skill.md](docs/guide/skill.md)。
+
+### Ubuntu 22.04 / 24.04（v1）
+
+Ubuntu 后端已通过 Linux 条件编译和无 GUI 单测，但**尚未在装有真实微信与桌面的 Ubuntu 上完成 M0 验收**；使用前先读 [Ubuntu 指南](docs/guide/linux.md) 的能力范围与验证状态。
+
+```bash
+# 运行时依赖（Ubuntu 22.04；24.04 部分包为 *t64 变体）
+sudo apt install libssl3 libsqlite3-0 libatspi2.0-0 libx11-6 libxtst6 libglib2.0-bin xclip
+
+# 从 Release 下载 wechat-automation-linux-x64 后安装
+install -Dm755 wechat-automation-linux-x64 ~/.local/bin/wechat-automation
+wechat-automation doctor --json
+```
+
+也可以从源码构建：安装 Rust 工具链与 `build-essential` 后，在仓库内运行 `cargo build --release --offline --locked`。首次取库密钥用 `sudo wechat-automation keys`（或用 `setcap cap_sys_ptrace+ep` 授权）；`send` 需要 Xorg 会话、AT-SPI 与 `xclip`，**不要用 sudo 运行 `send` / `serve` / `mcp`**。完整步骤见 [docs/guide/linux.md](docs/guide/linux.md)。
+
+如果通过 skills 使用，技能目录同时带 `scripts/wechat.sh` 和（发布时同步的）`bin/wechat-automation-linux-x64`：在技能目录运行 `bash scripts/wechat.sh unread` 即可（需要 `python3`）；完整命令见 [Ubuntu 指南](docs/guide/linux.md) 的 5.2 节。
 
 ### 方式二：接入 MCP 客户端
 
@@ -169,13 +191,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 | 项 | 要求 |
 | --- | --- |
-| 系统 | Windows 10 / 11 x64 |
-| 微信 | PC 版 **4.x 优先**（Qt 客户端），3.x 走兼容路径 |
-| 登录 | 必须已登录微信客户端——本项目不开协议、不代登录 |
-| 运行时 | 用预编译 exe 时**什么都不用装**；从源码构建需要 Rust（`rustup`） |
+| 系统 | **Windows**：Windows 10 / 11 x64。**Ubuntu**：22.04 / 24.04 x86_64，Xorg 会话；XWayland 尽力支持 |
+| 微信 | Windows：PC 版 **4.x 优先**（Qt 客户端），3.x 走兼容路径。Ubuntu：官方 Linux 微信 4.1.x |
+| 登录 | 必须已登录微信客户端——本项目不开协议、不代登录；Ubuntu 需与工具处于同一桌面用户会话 |
+| 运行时 | Windows 预编译 exe 无需安装运行时；Ubuntu 需 apt 安装 `libssl3`、`libsqlite3-0`、`libatspi2.0-0`、`libx11-6`、`libxtst6`、`libglib2.0-bin`（`gdbus`）、`xclip`；源码构建需 Rust 与 C 链接器 |
 | 可选 | `ffmpeg`（解码 wxgf 格式的图片，可后补） |
 
-### 换一台电脑也能直接跑
+### 换一台电脑也能直接跑（Windows）
 
 跨机器安装时最常踩的几个坑已经内建处理：
 
@@ -184,7 +206,9 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 - **UIA 探测**：先用 Win32 `EnumWindows` 拿微信窗口句柄，再 `ElementFromHandle` 绑定。不再从桌面根元素遍历所有顶层窗口——旧版在部分机器上会卡死 `wechat_status`。
 - **微信 4.2 视觉搜索**：分区按出现顺序动态切换，顶部出现「搜索网络结果」后仍能识别后面的本地结果；OCR 逐字加空格时标题/噪声/打分统一去空白归一化。
 
-## 五分钟上手
+## 五分钟上手（Windows）
+
+Ubuntu 的操作路径（`doctor` → `init` → `keys` / `mcp` → `send --dry-run` → `send` → `screenshot`）见 [Linux 指南](docs/guide/linux.md)。
 
 ```powershell
 # 1. 确认环境：窗口、UIA 概况、OCR 引擎
@@ -214,24 +238,26 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 同理，失败不是静默重试，而是返回结构化错误码（`TARGET_VERIFY_FAILED`、`AMBIGUOUS_CONTACT`、`INPUT_NOT_CONFIRMED` …），由 Agent 或人来决定下一步。
 
-细节在 [docs/design/send-pipeline.md](docs/design/send-pipeline.md)。
+细节在 [docs/design/send-pipeline.md](docs/design/send-pipeline.md)。Ubuntu 用 AT-SPI 只读树 + X11 几何做等价核验，安全边界见 [Linux 指南](docs/guide/linux.md)。
 
 ## 兼容性与边界
 
 **已经做到的**
 
-- 微信 4.x（4.2.x 实测）与 3.x 双路径；4.x UIA 树为空时自动转视觉模式发送，仍然可用。
-- 中文消息、多接收者、图片、文件、表情符号混合文本。
+- Windows：微信 4.x（4.2.x 实测）与 3.x 双路径；4.x UIA 树为空时自动转视觉模式发送，仍然可用。
+- Windows：中文消息、多接收者、图片、文件、表情符号混合文本。Ubuntu v1：读取本地库消息、文本发送、X11 截图（已实现，真机 M0 待验证）。
 - 多账号数据目录自动发现；微信换账号后密钥自动更新。
 
 **明确不做的**
 
 - 不加好友、不拉群、不自动回复消息流——这是自动化工具，不是营销机器人。
 - 不逆向通信协议、不伪造客户端、不改微信原库。
-- 不做 macOS / Linux（依赖 Windows UIA、剪贴板与系统 API）。
+- 不做 macOS。Ubuntu 后端只覆盖 v1 范围，不提供 Windows 的视觉 / OCR、图片 / 文件发送、monitor 等能力。
 - 不承诺绕过风控。发送频率过高一样会被微信限制，`message_interval` 就是给你调这个的。
 
 ## 命令速查
+
+> 下表为 Windows 全量命令。Ubuntu v1 可用子命令为 `serve`、`send`（仅文本）、`mcp`、`screenshot`（仅 X11，支持 `--region`）、`doctor`、`keys`、`init`、`version`；`monitor` / `ocr` / `bundle` 仅 Windows。差异见 [Linux 指南](docs/guide/linux.md)。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -279,14 +305,16 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | [docs/design/read-pipeline.md](docs/design/read-pipeline.md) | 读链路：密钥、SQLCipher、消息解码、附件 | 关心数据来源 |
 | [docs/design/visual-and-ocr.md](docs/design/visual-and-ocr.md) | 视觉后端、OCR 引擎与回退、截图交接 | 视觉发送不准 |
 | [docs/design/mcp-server.md](docs/design/mcp-server.md) | MCP 设计原始记录与取舍 | 想扩展工具 |
+| [docs/guide/linux.md](docs/guide/linux.md) | Ubuntu v1：能力范围、安装、AT-SPI/X11、取钥与排障 | 在 Ubuntu 上使用或验证 |
+| [docs/design/linux-support.md](docs/design/linux-support.md) | Ubuntu 支持的设计与 M0 验证清单 | 评审 Linux 实现 |
 | [docs/porting.md](docs/porting.md) | 与 Python 原版的逐项对照 | 从旧版迁移 |
 
 ## 安全与隐私
 
 - **不出本机**：读的是本地库副本，发的是本地客户端，没有任何中间服务器。配置里的 LLM 网关只在「搜索结果有多种解释」时才会被调用，且只发送候选会话的名称。
-- **密钥只在本机**：`db_keys.json` 位于 `%LOCALAPPDATA%\wechat-automation\`，仅当前用户可读；工具不返回密钥内容（连 MCP 也不返回）。
+- **密钥只在本机**：`db_keys.json` 位于 `%LOCALAPPDATA%\wechat-automation\`（Windows）或 `$XDG_STATE_HOME/wechat-automation/`（Ubuntu，默认 `~/.local/state/wechat-automation/`），仅当前用户可读；工具不返回密钥内容（连 MCP 也不返回）。
 - **服务默认只听本机**：HTTP API 默认 `127.0.0.1:8808`，token 是唯一防线，没有限流。改 `0.0.0.0` 前请自行加反代与鉴权。
-- **只读原库**：解密副本在 `db_cache\`，随时可删；微信自己的库文件从不被写入。
+- **只读原库**：解密副本在 `db_cache\`（Ubuntu：`$XDG_STATE_HOME/wechat-automation/db_cache/`），随时可删；微信自己的库文件从不被写入。
 
 ## 项目结构
 
@@ -296,10 +324,11 @@ src/
   send/                     UIA 与视觉两条发送后端、错误码
   wcdb/                     本地库：密钥提取、SQLCipher 解密、SQLite 查询、附件解码
   mcp/                      stdio JSON-RPC：协议、工具面、发送锁、视图渲染
-  uia*.rs / visual.rs       UI 自动化与截图驱动
+  platform/linux/           Ubuntu 后端：AT-SPI、X11/XTest、OpenSSL、SQLite、HTTP 与 CLI
+  uia*.rs / visual.rs       Windows UI 自动化与视觉截图驱动
   ocr.rs / wxocr.rs         OCR：微信内置引擎 + Windows 系统回退
   monitor.rs / llm.rs       掉线守护、歧义决策
-skills/wechat-automation/   Agent 技能（SKILL.md + 预编译 exe + 脚本）
+skills/wechat-automation/   Agent 技能（SKILL.md + 预编译二进制 + 脚本）
 docs/                       文档（指南 / 设计 / 架构 / 移植对照）
 ```
 
@@ -307,15 +336,25 @@ docs/                       文档（指南 / 设计 / 架构 / 移植对照）
 
 ## 开发
 
+Windows：
+
 ```powershell
 cargo build --release --offline   # 构建
 cargo test --offline              # 测试（部分集成测试需要真微信 + 本机登录态）
 cargo clippy --all-targets
 ```
 
+Ubuntu（Linux 条件编译与无 GUI 测试）：
+
+```bash
+cargo build --release --offline --locked
+cargo test --offline --locked
+cargo fmt --check
+```
+
 提交前请确认：`cargo test` 全绿、`cargo fmt` 无 diff、不提交 `config.json` 与 `db_keys.json`。
 
-> 除 vendored 的 `vendor/ruzstd`（微信 4.x 消息正文用 zstd 压缩）外，本项目不引入第三方 crate：`Cargo.toml` 的 `[dependencies]` 只有它一个，其余全靠系统 DLL（`bcrypt.dll`、`winsqlite3.dll`）与 Windows API。这是刻意的取舍，理由见 [docs/architecture.md](docs/architecture.md) 的「零依赖」一节。
+> 除 vendored 的 `vendor/ruzstd`（微信 4.x 消息正文用 zstd 压缩）外，本项目不引入第三方 crate：`Cargo.toml` 的 `[dependencies]` 只有它一个。Windows 使用系统 DLL（`bcrypt.dll`、`winsqlite3.dll`）与 Windows API；Ubuntu 运行时通过 `dlopen` 加载 `libcrypto.so.3`、`libsqlite3.so.0`、`libatspi.so.0`、`libX11.so.6`、`libXtst.so.6`，外部命令是 `xclip`（可选 `ffmpeg`）。这是刻意的取舍，理由见 [docs/architecture.md](docs/architecture.md) 的「零依赖」一节。
 
 ## 致谢
 

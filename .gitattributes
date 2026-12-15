@@ -4,3 +4,9 @@
 *.png binary
 *.jpg binary
 *.ico binary
+.gitattributes text eol=lf
+
+# Ubuntu / Linux 入口：脚本必须保持 LF（Windows autocrlf=true 也不能改成 CRLF），
+# 预编译 ELF 二进制不做换行符或文本差异转换。
+*.sh text eol=lf
+skills/wechat-automation/bin/wechat-automation-linux-x64 binary

@@ -10,6 +10,8 @@ wechat-automation.exe doctor windows    :: 顶层窗口列表（确认微信到�
 
 `doctor` 只读，随时可以跑，不会打断微信。
 
+**Ubuntu/Linux** 上改用 `wechat-automation doctor --json`（不要带 `.exe`）；它检查 DISPLAY/Wayland、X11、XTEST、AT-SPI、依赖库、`xclip`、微信进程和窗口。Linux 专属症状、错误码与启用无障碍的步骤见本页第 8 节。本文其余诊断命令与错误码默认是 Windows 后端；Linux v1 只支持只读库与文本发送。
+
 `doctor` 和 `wechat_status` 的 UIA 探测都先用 Win32 `EnumWindows` 找到微信 HWND，再 `ElementFromHandle` 只绑定这个窗口；不会从桌面根元素遍历（旧版在部分机器上会阻塞，`status` 表现为卡死）。
 
 判读：
@@ -64,6 +66,8 @@ wechat-automation.exe doctor windows    :: 顶层窗口列表（确认微信到�
 | 配置改了没生效 | 检查是否读的另一份配置：查找顺序 `WECHAT_AUTOMATION_CONFIG` → exe 目录 → 上三级 → `%LOCALAPPDATA%\wechat-automation\config.json` → cwd；`wechat_status.config.path` 显示实际命中的文件 |
 
 ## 4. 发送错误码
+
+下面多数是 Windows 后端的结果码；Linux 新增或含义不同的码（`ATSPI_UNAVAILABLE`、`X11_UNAVAILABLE`、`WAYLAND_UNSUPPORTED`、`GEOMETRY_MISMATCH`、`SEND_UNCONFIRMED` 等）见第 8 节。
 
 `send --json` 的输出、队列日志、MCP 的 `code` 字段都用这套码。
 
@@ -129,3 +133,48 @@ wechat-automation.exe doctor          （可以贴，只含窗口标题与控件
 ```
 
 不要贴 `db_keys.json`、token、聊天正文。
+
+Ubuntu 请改成：`wechat-automation version`、`wechat-automation doctor --json`、桌面会话（Xorg / XWayland / Wayland）、微信版本与复现命令；同样不要贴 `db_keys.json`、token 或聊天正文。
+
+## 8. Ubuntu / Linux 常见问题（v1）
+
+Linux 当前只支持 Ubuntu 22.04/24.04 x86_64 官方微信 4.1.x、Xorg 会话（XWayland 尽力支持），只读库 + 文本发送。安装和权限见 [linux.md](linux.md)。
+
+先跑只读诊断，并记录会话：
+
+```bash
+echo "$XDG_SESSION_TYPE DISPLAY=$DISPLAY WAYLAND_DISPLAY=$WAYLAND_DISPLAY"
+wechat-automation version
+wechat-automation doctor --json
+wechat-automation keys            # 取钥才需要：sudo wechat-automation keys
+```
+
+| 症状 / 错误码 | 原因与处理 |
+| --- | --- |
+| `doctor` 报缺库 / `dlopen` 失败；或启动报找 `libcrypto.so.3`、`libsqlite3.so.0` | 安装运行库与无障碍库：`sudo apt install libssl3 libsqlite3-0 libatspi2.0-0 libx11-6 libxtst6 libglib2.0-bin xclip`；确认是 Ubuntu x86_64 官方包 |
+| `X11_UNAVAILABLE` / `DISPLAY` 为空 | 当前不是 X11 会话或没登录桌面。v1 的发送和截图需要 Xorg（登录界面选 Ubuntu on Xorg）；纯 Wayland 不可用，XWayland 需实测 |
+| `WAYLAND_UNSUPPORTED` | 当前是 Wayland 会话。登出后选 Xorg 会话；不要设假 DISPLAY 绕过 |
+| `ATSPI_UNAVAILABLE` / `wechat_status.atspi.available=false` | 开启桌面的 accessibility：`gsettings set org.gnome.desktop.interface toolkit-accessibility true`，注销重登；也可在启动微信前设 `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`。必须在同一个桌面会话里启动微信和工具，普通用户运行；不要用 sudo 跑发送。若详情是 gdbus 查询 `org.a11y.Bus.GetAddress` 失败，确认已装 `libglib2.0-bin` 且在图形会话内 |
+| `XTEST_UNAVAILABLE` / `XTEST_INPUT_ERROR` | X 服务器缺 XTEST 扩展或输入被拒。用标准 Xorg 会话；`doctor --json` 的 x11/xtest 段有细节 |
+| `WECHAT_WINDOW_NOT_FOUND` | 官方微信未启动/未登录，进程不在 `/proc`，或窗口未被识别。看 `wechat_status.wechat` 与 `doctor` 的 PID/窗口列表；v1 只认官方安装路径的微信进程 |
+| `WECHAT_WINDOW_NOT_FOREGROUND` | 发送中微信没在前台：别在操作时切换窗口；重新 `send` 让流程重新激活并确认窗口 |
+| `GEOMETRY_MISMATCH` | AT-SPI 屏幕坐标与 X11 窗口几何对不上（缩放/窗口阴影/合成器）。保持 100% 缩放、不要改窗口管理器；工具会中止而不是点错位置 |
+| `SEARCH_BOX_NOT_FOUND` / `CHAT_INPUT_NOT_FOUND` | AT-SPI 树中找不到唯一搜索框/输入框（窗口刚重绘、布局与版本不同）。没有发送；重试前先 `doctor`，仍失败说明 M0 结构假设需要复核 |
+| `CONTACT_NOT_FOUND` / `TARGET_AMBIGUOUS` | 目标显示名不是微信里精确显示的名称，或同名联系人/群有多个。换完整且唯一的显示名；名称按微信显示的原文比较，不做模糊匹配 |
+| `SEARCH_RESULT_AMBIGUOUS` | 搜索结果出现多个同名/近名候选。未发送；换更精确且在微信里唯一的显示名，或把候选交给人确认，不要猜选 |
+| `SEARCH_TEXT_NOT_CONFIRMED` | 粘贴进搜索框的文本回读不一致（重试次数用尽）。未发送；检查焦点、`xclip`、输入法后再试 |
+| `TARGET_VERIFY_FAILED` | 未同时确认「chat frame 标题 == 目标」与「会话列表对应项 SELECTED」。已中止，未发送；检查是否有人同时操作微信，不能靠重试猜 |
+| `MODAL_DIALOG_PRESENT` | 微信有登录/提示/错误对话框挡住。人工处理后再试，工具不会点关闭 |
+| `INPUT_NOT_CONFIRMED` | 粘贴后回读输入框文本不等于正文（重试次数用尽）。**没有按回车**；检查输入法/剪贴板/焦点，再试 |
+| `CLIPBOARD_TEXT_FAILED` | 没装 `xclip`，或写 CLIPBOARD 失败。安装 `xclip`；Linux 不提供 ASCII 逐字输入兜底 |
+| `SEND_UNCONFIRMED` | 已按下回车但无法确认发送成功。**请不要自动重试**，人工查看聊天记录，确认没有重复发送 |
+| `SEND_MODE_UNSUPPORTED` | Linux v1 只接受 `mode=auto` 或 `ax`；`uia`/`visual`（含 point）是 Windows 的 |
+| `SEND_KIND_UNSUPPORTED` | Linux v1 只支持文本发送；`sendpic` / `sendfile` / `send --action sendpic|sendfile` 在操作 UI 前被拒绝 |
+| `SEND_LOCK_ERROR` / `BUSY` | 另一个发送正在进行，或 `XDG_RUNTIME_DIR`/state 目录的 flock 锁文件不可写。等前一个操作结束；看 `wechat_status.send.lock`（`free`/`busy`/`error`） |
+| `keys` 报权限不足 / 扫不到 | Linux 默认 Yama 限制。用 `sudo wechat-automation keys`（会把文件 chown 回 `SUDO_UID`），或给二进制 `CAP_SYS_PTRACE`；不要用 sudo 运行发送。确认微信已登录、是官方安装路径 |
+| `SQLITE_DLL_MISSING` / 数据库打开失败 | Linux 应看到 `LIBRARY_MISSING` 或 dlopen 细节；安装 `libsqlite3-0`，确认不是 Windows DLL 文案。用 `wechat_status.local_db` 看账号目录与错误 |
+| `DB_NOT_FOUND` / `DB_KEYS_MISSING` | Linux 自动查找 XDG 文档目录、`~/Documents/xwechat_files`、`~/xwechat_files`、`~/.config/wechat`、`~/.config/weixin`、`~/.xwechat`。也可设 `mcp.account_dir` 或 `WECHAT_ACCOUNT_DIR`；密钥在 state 目录（默认 `~/.local/state/wechat-automation`） |
+| 配置改了不生效 | 看 `wechat_status.config.path`；Linux 用户级配置是 `$XDG_CONFIG_HOME/wechat-automation/config.json`（默认 `~/.config/...`），顺序同 [config.md](config.md) |
+| `screenshot` 报不支持 `--search` / 无图 | v1 仅 X11 整窗或 `--region`，且没有视觉/OCR 搜索。看 `screenshot --json` 的错误信息并检查 `DISPLAY` |
+
+Linux 上的 `mode=auto` 只解析为 `ax`；不会走 UIA 或 OCR 视觉后备。语义细节见 [design/linux-support.md](../design/linux-support.md)。

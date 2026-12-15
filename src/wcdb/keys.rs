@@ -9,10 +9,12 @@
 
 use crate::config;
 use crate::json::Json;
+#[cfg(windows)]
 use crate::win;
 use std::path::{Path, PathBuf};
 
-#[link(name = "advapi32")]
+#[cfg(windows)]
+#[cfg_attr(windows, link(name = "advapi32"))]
 extern "system" {
     fn RegGetValueW(
         hkey: isize,
@@ -25,8 +27,11 @@ extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+#[cfg(windows)]
 const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+#[cfg(windows)]
 const RRF_RT_REG_EXPAND_SZ: u32 = 0x0000_0004;
 
 /// 一个库的密钥条目。
@@ -158,6 +163,7 @@ pub(crate) fn hex(data: &[u8]) -> String {
 
 /// 写出密钥文件；`entries` 为空时也照写（覆盖旧内容，避免误用过期密钥）。
 pub fn save_keys_file(path: &Path, entries: &[KeyEntry]) -> Result<(), String> {
+    #[cfg(windows)]
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("创建目录 {} 失败: {}", parent.display(), err))?;
@@ -177,11 +183,30 @@ pub fn save_keys_file(path: &Path, entries: &[KeyEntry]) -> Result<(), String> {
         ));
     }
     let text = Json::Obj(items).dumps_utf8();
-    std::fs::write(path, format!("{}\n", text))
-        .map_err(|err| format!("写入密钥文件 {} 失败: {}", path.display(), err))
+    let bytes = format!("{}\n", text);
+    #[cfg(windows)]
+    {
+        std::fs::write(path, bytes)
+            .map_err(|err| format!("写入密钥文件 {} 失败: {}", path.display(), err))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use crate::platform::linux::fs as lfs;
+        if let Some(parent) = path.parent() {
+            if parent == state_dir() {
+                lfs::ensure_private_dir(parent)?;
+            } else {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| format!("创建目录 {} 失败: {}", parent.display(), err))?;
+            }
+        }
+        lfs::write_private(path, bytes.as_bytes())
+            .map_err(|err| format!("写入密钥文件 {} 失败: {}", path.display(), err))
+    }
 }
 
-/// 已知的“文档”目录（注册表 `User Shell Folders\Personal`）。
+/// 已知的“文档”目录（Windows：注册表 `User Shell Folders\Personal`；Linux 见 `paths::documents_dir`）。
+#[cfg(windows)]
 fn documents_dir() -> Option<PathBuf> {
     let sub_key =
         win::wide("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders");
@@ -211,6 +236,7 @@ fn documents_dir() -> Option<PathBuf> {
 }
 
 /// 可能的 `xwechat_files` 根目录。
+#[cfg(windows)]
 pub fn candidate_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut push = |path: PathBuf| {
@@ -272,6 +298,129 @@ pub fn candidate_roots() -> Vec<PathBuf> {
         for drive in ["C", "D", "E", "F", "G"] {
             push(PathBuf::from(format!("{}:\\xwechat_files", drive)));
             push(PathBuf::from(format!("{}:\\WeChat Files", drive)));
+        }
+    }
+    roots
+}
+
+/// 从自定义保存位置配置中找 xwechat_files：只接受绝对路径，文件内容按 JSON 字符串
+/// 或常见 "save_path=/..." 文本提取。Linux 微信的配置 schema 尚未在真机确认，
+/// 因此这里只是候选补充，显式 WECHAT_ACCOUNT_DIR 仍然优先且出错不回退。
+#[cfg(target_os = "linux")]
+fn add_linux_custom_root(value: &str, roots: &mut Vec<PathBuf>) {
+    let value = value.trim();
+    if value.is_empty() || !value.starts_with('/') || roots.len() >= 48 {
+        return;
+    }
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        return;
+    }
+    let is_wx = path
+        .file_name()
+        .map(|name| name == "xwechat_files")
+        .unwrap_or(false);
+    let mut push = |candidate: PathBuf| {
+        if candidate.is_absolute() && candidate != PathBuf::from("/") && !roots.contains(&candidate) {
+            roots.push(candidate);
+        }
+    };
+    if is_wx {
+        push(path);
+    } else {
+        push(path.join("xwechat_files"));
+        push(path);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn collect_linux_json_paths(value: &Json, roots: &mut Vec<PathBuf>) {
+    match value {
+        Json::Obj(items) => {
+            for (key, item) in items {
+                if let Some(text) = item.as_str() {
+                    let key_lower = key.to_ascii_lowercase();
+                    if key_lower.contains("path") || key_lower.contains("dir") || key_lower.contains("save") {
+                        add_linux_custom_root(text, roots);
+                    }
+                }
+                collect_linux_json_paths(item, roots);
+            }
+        }
+        Json::Arr(items) => {
+            for item in items {
+                collect_linux_json_paths(item, roots);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_save_roots_from_dir(dir: &Path, depth: u8, budget: &mut usize, roots: &mut Vec<PathBuf>) {
+    if depth == 0 || *budget == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if *budget == 0 || roots.len() >= 48 {
+            break;
+        }
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            read_linux_save_roots_from_dir(&path, depth - 1, budget, roots);
+            continue;
+        }
+        if !kind.is_file() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.len() == 0 || meta.len() > 512 * 1024 {
+            continue;
+        }
+        *budget -= 1;
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
+        if let Ok(json) = Json::parse(&text) {
+            collect_linux_json_paths(&json, roots);
+        }
+        // INI/conf 的文本兜底：只取含 xwechat_files 的绝对路径 token。
+        for token in text.split(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '=' | ',' | ';' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}')) {
+            let token = token.trim_end_matches(['/', '\\']);
+            if token.starts_with('/') && token.contains("xwechat_files") {
+                add_linux_custom_root(token, roots);
+            }
+        }
+    }
+}
+
+/// Ubuntu 账号目录候选：XDG 文档目录 → ~/Documents/xwechat_files → ~/xwechat_files
+/// → ~/.config/{wechat,weixin}、~/.xwechat 中读到明确保存路径。
+/// 实际 schema 以 M0 真机验证为准；找不到时显式配置 WECHAT_ACCOUNT_DIR 永远可用。
+#[cfg(target_os = "linux")]
+pub fn candidate_roots() -> Vec<PathBuf> {
+    use crate::platform::linux::paths;
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push = |path: PathBuf| {
+        if !roots.contains(&path) {
+            roots.push(path);
+        }
+    };
+    if let Some(docs) = paths::documents_dir() {
+        push(docs.join("xwechat_files"));
+    }
+    if let Some(home) = paths::effective_home() {
+        push(home.join("Documents").join("xwechat_files"));
+        push(home.join("xwechat_files"));
+        if let Some(config) = paths::config_home() {
+            let mut budget = 128usize;
+            for dir in [config.join("wechat"), config.join("weixin"), home.join(".xwechat")] {
+                read_linux_save_roots_from_dir(&dir, 3, &mut budget, &mut roots);
+            }
         }
     }
     roots
@@ -412,10 +561,16 @@ fn discover_account_dir_with(
         }
     }
     best.map(|(_, path)| path).ok_or_else(|| {
-        "找不到微信 4.x 数据目录（xwechat_files/<账号>/db_storage）。已自动查找 Documents、\
+        #[cfg(windows)]
+        let detail = "找不到微信 4.x 数据目录（xwechat_files/<账号>/db_storage）。已自动查找 Documents、\
          %USERPROFILE%\\xwechat_files、注册表 FileSavePath 与各逻辑盘根；\
-         可在 config.json 设置 mcp.account_dir（或 WECHAT_ACCOUNT_DIR）。"
-            .to_string()
+         可在 config.json 设置 mcp.account_dir（或 WECHAT_ACCOUNT_DIR）。";
+        #[cfg(target_os = "linux")]
+        let detail = "找不到微信 4.x 数据目录（xwechat_files/<账号>/db_storage）。已自动查找\
+         XDG 文档目录、~/Documents/xwechat_files、~/xwechat_files 以及 ~/.config/wechat、\
+         ~/.config/weixin、~/.xwechat 中的保存路径；可在 config.json 设置 mcp.account_dir\
+         或设置 WECHAT_ACCOUNT_DIR。";
+        detail.to_string()
     })
 }
 

@@ -1,6 +1,7 @@
 //! Configuration loading (config.json) compatible with the original Python layout.
 
 use crate::json::Json;
+#[cfg(not(target_os = "linux"))]
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -20,12 +21,19 @@ fn exe_dir() -> Option<PathBuf> {
 
 /// `%LOCALAPPDATA%\wechat-automation`（全局安装 / 技能独立安装共用的用户级状态目录）。
 /// 环境变量缺失时按 `%USERPROFILE%\AppData\Local` 兜底，两者都没有则返回 None。
+#[cfg(target_os = "linux")]
+pub fn state_dir() -> Option<PathBuf> {
+    crate::platform::linux::paths::state_dir()
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn state_dir() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA");
     let profile = std::env::var_os("USERPROFILE");
     state_dir_from(local.as_deref(), profile.as_deref())
 }
 
+#[cfg(not(target_os = "linux"))]
 fn state_dir_from(local_appdata: Option<&OsStr>, user_profile: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(base) = local_appdata.filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(base).join("wechat-automation"));
@@ -55,7 +63,11 @@ pub fn candidate_paths() -> Vec<PathBuf> {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    let state = state_dir().map(|dir| dir.join("config.json"));
+    #[cfg(target_os = "linux")]
+    let state_dir = crate::platform::linux::paths::config_dir();
+    #[cfg(not(target_os = "linux"))]
+    let state_dir = state_dir();
+    let state = state_dir.map(|dir| dir.join("config.json"));
     let cwd = std::env::current_dir().ok();
     candidate_paths_from(
         env_override.as_deref(),
@@ -365,6 +377,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn state_dir_prefers_local_appdata_then_user_profile() {
         assert_eq!(

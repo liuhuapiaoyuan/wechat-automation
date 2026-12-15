@@ -1,10 +1,12 @@
-//! 极薄的 SQLite 封装：直接调用系统自带的 `winsqlite3.dll`（Windows 10+）。
+//! 极薄的 SQLite 封装：Windows 调用系统 `winsqlite3.dll`，Ubuntu 运行时 dlopen `libsqlite3.so.0`。
 //!
 //! 只读：只用 `SQLITE_OPEN_READONLY` 打开解密后的缓存副本，绝不碰微信原库。
 
 #![allow(non_snake_case)]
 
-use std::ffi::{c_char, c_int, c_uchar, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CString};
+#[cfg(windows)]
+use std::ffi::c_uchar;
 use std::path::Path;
 use std::ptr;
 
@@ -24,7 +26,11 @@ const SQLITE_BLOB: c_int = 4;
 /// `SQLITE_TRANSIENT`：让 SQLite 自己复制绑定字符串。
 const SQLITE_TRANSIENT: *const c_void = -1isize as *const c_void;
 
-#[link(name = "winsqlite3")]
+#[cfg(target_os = "linux")]
+use super::sqlite_linux::*;
+
+#[cfg(windows)]
+#[cfg_attr(windows, link(name = "winsqlite3"))]
 extern "C" {
     fn sqlite3_open_v2(
         filename: *const c_char,
@@ -145,6 +151,8 @@ fn cstring(text: &str) -> Result<CString, String> {
 impl Db {
     /// 只读打开（文件必须存在）。
     pub fn open_readonly(path: &Path) -> Result<Db, String> {
+        #[cfg(target_os = "linux")]
+        super::sqlite_linux::ensure_loaded()?;
         let text = path.to_string_lossy().to_string();
         let name = cstring(&text)?;
         let mut handle: *mut Sqlite3 = ptr::null_mut();

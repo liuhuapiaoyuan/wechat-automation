@@ -37,9 +37,60 @@ jobs:
           name: wechat-automation-windows-x64
           path: wechat-automation-windows-x64.exe
 
-      - name: Publish release asset
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+
+  linux:
+    name: ubuntu-22.04 (glibc 2.35)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release --offline --locked
+
+      - name: Smoke test (no desktop)
+        continue-on-error: true
+        run: |
+          ./target/release/wechat-automation version
+          ./target/release/wechat-automation --help
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=target/release/wechat-automation
+          cp "$src" wechat-automation-linux-x64
+          chmod +x wechat-automation-linux-x64
+          sha256sum wechat-automation-linux-x64 > wechat-automation-linux-x64.sha256
+          # Keep the skill-bundled binary in sync with this release build
+          mkdir -p skills/wechat-automation/bin
+          cp "$src" skills/wechat-automation/bin/wechat-automation-linux-x64
+          chmod +x skills/wechat-automation/bin/wechat-automation-linux-x64
+
+      - uses: actions/upload-artifact@v4
         with:
-          files: wechat-automation-windows-x64.exe
+          name: wechat-automation-linux-x64
+          path: |
+            wechat-automation-linux-x64
+            wechat-automation-linux-x64.sha256
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, linux]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wechat-automation-windows-x64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: wechat-automation-linux-x64
+          path: release-assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/wechat-automation-windows-x64.exe
+            release-assets/wechat-automation-linux-x64
+            release-assets/wechat-automation-linux-x64.sha256
           generate_release_notes: true

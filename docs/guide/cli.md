@@ -1,6 +1,8 @@
 # 命令行参考
 
-`wechat-automation.exe` 一个二进制 11 个子命令。不带子命令时默认 `serve`。
+Windows 的 `wechat-automation.exe` 共 11 个子命令；Ubuntu 的 `wechat-automation` 是它的子集。两者不带子命令时都默认 `serve`。
+
+> 本文示例默认是 Windows（`.exe`、PowerShell / bat）。Ubuntu v1 只有 `serve`、`send`（仅文本）、`mcp`、`screenshot`（仅 X11）、`doctor`、`keys`、`init`、`version`；差异集中列在文末 [Ubuntu / Linux 子集](#ubuntu--linux-子集)，完整 Linux 指南见 [linux.md](linux.md)。
 
 ```text
 serve      启动 HTTP API 服务（默认）
@@ -178,7 +180,40 @@ wechat-automation version      # wechat-automation 0.1.2
 
 ---
 
-## 一键启动
+## Ubuntu / Linux 子集
+
+Ubuntu 22.04 / 24.04 x86_64 的 v1 已实现下列子命令。Xorg 为支持基线（XWayland 尽力）；**真机 M0 尚未验收**，先读 [linux.md](linux.md) 的范围与验证状态。
+
+| 子命令 | Ubuntu v1 行为 |
+| --- | --- |
+| `serve` | HTTP 服务 + 串行发送队列；无 `monitor` 自动守护 |
+| `send` | 只支持文本 `sendtext`；默认 `--mode auto` → `ax`；不接受 Windows 的 `--visual` / `--api` 等选项 |
+| `mcp` | 同样 11 个工具和 schema；`mode` 接受 `auto` / `ax`，`uia` / `visual` 返回 `SEND_MODE_UNSUPPORTED`，图片 / 文件返回 `SEND_KIND_UNSUPPORTED` |
+| `screenshot` | 仅 X11 整窗或 `--region x,y,w,h`，支持 `--json`；不支持 `--search` |
+| `doctor` | 只读自检 X11 / XTEST、AT-SPI、运行库、`gdbus`、xclip、微信进程与窗口等；支持 `--json` |
+| `keys` | 通过 `/proc` 只读取钥；通常需 euid 0 或 `CAP_SYS_PTRACE`（Yama）。`sudo keys` 会写回原用户的 state 目录 |
+| `init` | 生成 XDG 配置（0600）；`--port` / `--force` / `--path` 可用 |
+| `version` | 版本号 |
+
+Linux 示例：
+
+```bash
+wechat-automation doctor --json
+wechat-automation init --port 8808
+wechat-automation send --to '文件传输助手' --content 'hello' --dry-run --json
+wechat-automation send --to '文件传输助手' --content 'hello' --json
+wechat-automation screenshot --region 0,0,900,600 --json
+```
+
+- `send` 参数：`--to`（精确显示名或 chat_id）、`--content`、`--action sendtext`（其它值在操作 UI 前返回 `SEND_KIND_UNSUPPORTED`）、`--mode auto|ax`、`--dry-run`（搜索、点开会话、双信号核验并找到输入框，但不写正文、不回车）、`--json`、`--help`。也可写 `--to=...` / `--content=...`。
+- 退出码：`0` 成功，`1` 失败，`2` 用法错误。
+- 运行前提：普通桌面用户、Xorg、官方 Linux 微信 4.1.x、已启用 AT-SPI、`gdbus` 与 `xclip` 在 PATH；不要用 `sudo` 运行 `send` / `serve` / `mcp`。
+- `monitor` / `ocr` / `bundle` 在 Ubuntu 直接报「仅 Windows」并退出 2；Linux 没有 `--api` / `--no-api` / `--visual` / `--lock-mouse` / `--point`，自动模式只走 `ax` 直连，不调用 HTTP。
+- 配置在 `$XDG_CONFIG_HOME/wechat-automation/config.json`（默认 `~/.config/wechat-automation/config.json`），state（密钥、解密缓存）在 `$XDG_STATE_HOME/wechat-automation/`。
+
+完整安装、桌面准备、错误码与安全边界见 [linux.md](linux.md)。
+
+## 一键启动（Windows）
 
 ```bat
 run.bat
@@ -194,4 +229,5 @@ curl http://127.0.0.1:8808/health
 
 - [http-api.md](http-api.md) — HTTP 接口
 - [config.md](config.md) — 配置项
+- [linux.md](linux.md) — Ubuntu v1 安装、配置与诊断
 - [troubleshooting.md](troubleshooting.md) — 出错怎么办

@@ -12,9 +12,10 @@ use crate::util;
 use std::path::Path;
 use std::time::Instant;
 
-mod lock;
+pub(crate) mod lock;
 mod status;
 
+#[cfg(windows)]
 use lock::SendLock;
 
 pub const TARGET: &str = "mcp";
@@ -120,6 +121,9 @@ pub fn tool_send(kind: Kind, args: &Json) -> ToolOutcome {
         ]));
     }
 
+    // Linux 的发送链路（crate::platform::linux::send::dispatch）内部持 flock，
+    // 覆盖 MCP / CLI / HTTP 所有入口；这里若先拿同一把锁，同进程二次加锁会 BUSY/死锁。
+    #[cfg(windows)]
     let lock = match SendLock::acquire(lock_timeout_ms()) {
         Ok(lock) => lock,
         Err(err) if err == "BUSY" => {
@@ -135,6 +139,7 @@ pub fn tool_send(kind: Kind, args: &Json) -> ToolOutcome {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         dispatch(kind, &to, &content, mode, dry_run, point)
     }));
+    #[cfg(windows)]
     drop(lock);
 
     match outcome {
@@ -196,7 +201,9 @@ fn result_to_json(
         items.push(("candidates", Json::Arr(candidates)));
     }
     if !result.success {
-        let hint = if result.shot.is_some() {
+        let hint = if cfg!(target_os = "linux") {
+            "发送失败可按 code 判断：CONTACT_NOT_FOUND=名字没匹配到，TARGET_AMBIGUOUS=有多个同名候选，SEARCH_RESULT_AMBIGUOUS=搜索结果不唯一；回车前失败可处理后重试，SEND_UNCONFIRMED 必须人工确认，切勿自动重试。用 wechat_status 或 doctor 查看环境。"
+        } else if result.shot.is_some() {
             "失败时附了窗口截图（screenshot）：请直接看图确定目标会话那一行的位置，再带 point:{x,y} 重试；point 是窗口内像素、左上角为 (0,0)，工具会重新搜索后再点该坐标并核验标题。"
         } else {
             "发送失败可按 code 判断：CONTACT_NOT_FOUND=名字没匹配到，AMBIGUOUS_CONTACT=重名需要更精确的名字（见 candidates），OCR_UNAVAILABLE=OCR 不可用（可用 wechat_screenshot 让宿主识图后带 point 重试）。"

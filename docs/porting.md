@@ -2,7 +2,7 @@
 
 本文记录 `wechat-automation-api`（Python）到本仓库（Rust）的映射关系：哪个文件对应哪个模块、每个第三方依赖被什么替换、以及哪些行为必须逐字保持。
 
-移植目标只有一句话：**去掉一切外部依赖，但发送行为、接口语义、结果码和中文提示保持不变。**
+Windows 移植目标只有一句话：**去掉一切外部依赖，但发送行为、接口语义、结果码和中文提示保持不变。** Ubuntu 支持不是 Python 版的 1:1 移植，而是后来新增的平台后端（见 §4）。
 
 ## 1. 模块映射
 
@@ -31,10 +31,15 @@
 | —（原版无此能力） | `src/visual.rs` | **新增**：视觉兜底发送（截图 + OCR 定位/核验），`send --visual` 与 `ocr` 子命令的实现 |
 | —（原版无此能力） | `src/bundle.rs` | **新增**：微信 OCR 离线包生成（复制 `Weixin.exe` / `mmmojo_64.dll` / `wxocr.dll` 与模型，写 manifest 并自检），`bundle` 子命令的实现 |
 | —（原版无此能力） | `src/llm.rs` | **新增**：可选的大模型候选决策（OpenAI 兼容 `/chat/completions`，只允许从候选里返回 `{"index":N}`），视觉模式搜索有歧义时调用 |
+| —（原版无 Linux 支持） | `src/platform/linux/`、`src/wcdb/sqlite_linux.rs`、`src/wcdb/memsniff/scan_linux.rs`、`src/wcdb/crypto/linux.rs` | **新增**：Ubuntu 22.04/24.04 x64 后端。复用配置、JSON、MCP、`wcdb` 查询/解码/附件和结果结构；用 AT-SPI 只读快照 + X11/XTest + xclip 发送文本，用 `/proc` 取钥、OpenSSL EVP 解密、`libsqlite3.so.0` 查询，`std::net` 提供 HTTP |
 
 `src/wechat.rs` 是最重的一块（约 49 KB），它合并了 Python 版 `wechat_controller.py` 的完整流程；拆出来的 `uia.rs` / `keys.rs` / `clipboard.rs` / `image.rs` 只是把「怎么调 UIA」「怎么按键」「怎么放剪贴板」「怎么处理图片」四种底层能力分开，业务流程仍然集中在 `wechat.rs`，方便逐段对照原实现。
 
 `src/visual.rs` 是原版完全没有的第二条发送通道：微信 4.x 在部分账号上不暴露 UI Automation 树（主窗口只有 2 个后代控件），此时 `wechat.rs` 的整条 UIA 路径必然失败，视觉模式改走「截图 → 中文 OCR（微信内置优先）定位 → 鼠标点击 → OCR 核验 → 剪贴板粘贴 → 回车」。两条通道共用 `SendResult`、结果码风格和发送锁，但互不依赖；`send --visual` 与 `config.json` 的 `visual: true` 决定走哪条。
+### 1.1 Ubuntu 后端不是 Python 1:1 移植
+
+Python 原版没有 Linux 实现，上面的模块表以 Windows 为准。Ubuntu 后端的边界是 `#[cfg(target_os = "linux")]` 下的 `src/platform/linux/`（路径/权限、AT-SPI、X11/XTEST、屏幕截图、HTTP、CLI、doctor、状态）以及 `wcdb` 的 `crypto/linux.rs`、`sqlite_linux.rs`、`memsniff/scan_linux.rs`。它沿用同一批 MCP 工具名、CLI 子命令、`mode=ax` 和 `SendResult` 结果码；没有复刻 Python 的 Windows UIA/OCR/HTTP 客户端路径。范围、取舍和 M0 待确认项见 [design/linux-support.md](design/linux-support.md)。
+
 
 ## 2. 第三方依赖替换
 
@@ -190,7 +195,8 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「�
 
 - **Appium / selenium 通道**：原项目里属于可选/历史路径，本项目只保留 UIA 一条主线。
 - **Flask 的开发服务器特性**：自动重载、Werkzeug 调试页、表单编码解析都不复制；错误一律返回 JSON。
-- **Linux / macOS 支持**：整个实现建立在 Win32 + UIA 上，不支持其它平台。
+- **macOS 支持**：仍不支持；当前只有 Windows 全功能后端和 Ubuntu v1 后端。
+- **Ubuntu v1 尚未支持**：图片/文件发送（`SEND_KIND_UNSUPPORTED`）、视觉/OCR 发送与 `ocr`、`monitor`、`bundle`、HTTP 客户端、`--search` 截图、纯 Wayland/ARM64。Windows 的 `uia`/`visual` 模式在 Linux 返回 `SEND_MODE_UNSUPPORTED`；Linux 文本发送仅 `ax`（`auto` 解析为 `ax`）。
 - **Python 版的 CLI 输出装饰**（如果有颜色/表格）：`send` 只保证语义与 `--json` 结构，控制台排版不逐字复刻。
 
 ## 5. 验证清单
@@ -212,3 +218,17 @@ OCR 在汉字之间会插空格、偶尔认成形近字（如系统 OCR 把「�
 13. 视觉模式下故意把前台切走（Alt+Tab）：应当得到 `WINDOW_NOT_FOREGROUND` 而不是发到别的窗口。
 14. `send --visual --dry-run --to 双源-ERP --content 占位 --json`：确认日志出现「唯一的强候选」或大模型选定，标题核验通过，JSON 带 `resolved_by`，且**没有发送任何消息**。
 15. 构造歧义输入（多个相近候选且未配置 `llm`）：应当得到 `AMBIGUOUS_CONTACT`，JSON 的 `candidates` 列出候选；配置 `llm` 后同一输入应能选中或返回 0，且选中后仍出现「聊天标题核验通过」。
+
+### 5.1 Ubuntu 验证清单（M0，尚未在真机执行）
+
+以下清单面向 **Ubuntu 22.04/24.04 x86_64、官方 Linux 微信 4.1.x、Xorg 会话**。CI 托管 runner 没有微信、显示会话、AT-SPI/XTest 目标，只能做构建与无 GUI 单测，不能替代本清单。执行前按 [guide/linux.md](guide/linux.md) 安装依赖、开启 desktop accessibility、登录官方微信（不要用 sudo 跑工具；取钥时才用 sudo `keys`）。
+
+1. `wechat-automation --help`、`version`、`doctor --json`：确认平台是 Linux，X11、XTEST、AT-SPI、`libcrypto/libsqlite3`、`xclip` 检查有明确结果；缺项给出可执行的安装/设置建议。
+2. `sudo wechat-automation keys`（或授予 `CAP_SYS_PTRACE` 后普通用户运行）：确认能扫到官方微信 PID、取到密钥；输出/权限符合 `SUDO_UID` 回写、state 目录 0700、密钥文件 0600，且不打印密钥值。
+3. 用只读工具验证真实库 schema：`status` → `list_sessions` → `get_unread` → 对一个会话 `get_messages`。核对库路径、解密副本、WAL 增量、中文正文和未读语义。
+4. 发送前 `send --to <自己/测试联系人> --content 测试 --dry-run --json`：确认首行是精确目标、AT-SPI 能读到 chat frame 名与会话列表 SELECTED；dry-run 不点击输入框、不写内容、不回车。故意输错标题应中止。
+5. `send --to <测试联系人> --content 中文测试 --json`：确认 `backend=ax`、输入框回读一致、回车前两道信号与前台/几何/无模态检查通过、返回成功。切到别的窗口或用不存在联系人时不能发送。
+6. 回车后模拟无法确认的场景：应返回 `SEND_UNCONFIRMED` 而不是自动重试；人工检查聊天记录只收到一条。确认 `Busy` / 并发发送时第二个进程得到 `BUSY`。
+7. 用 HTTP `serve` 验证 `GET /health`、`GET /status`、`POST /` 的 token、参数校验、`sendpic/sendfile` 的 `SEND_KIND_UNSUPPORTED`，以及非环回地址缺 token 的拒绝；MCP stdio 启动且 11 个工具 schema 可列出。
+8. `screenshot --json` 与 `screenshot --region x,y,w,h --json`：X11 下生成 PNG 且路径可读；无 DISPLAY/Wayland 不显示窗口时有清晰错误；`--search` 明确提示不支持。
+9. 以干净 Ubuntu 按 [guide/linux.md](guide/linux.md) 从头走一遍；记录微信版本、桌面会话、缩放与结果。M0 的四项外部证据（安装路径、AT-SPI 树、XTest/窗口几何、真实库 schema）仍未在真机核实。

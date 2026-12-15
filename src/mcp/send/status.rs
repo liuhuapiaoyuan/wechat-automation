@@ -1,14 +1,21 @@
 //! `wechat_status` 的数据组装：窗口、发送锁、视觉可用性、UIA 探测、配置路径。
 
 use crate::json::Json;
+#[cfg(windows)]
 use crate::mcp::config::config_path;
+#[cfg(windows)]
 use crate::mcp::protocol;
+#[cfg(windows)]
 use crate::win;
 
+#[cfg(windows)]
 use super::lock::SendLock;
+#[cfg(windows)]
 use super::{default_mode, require_confirm};
+#[cfg(windows)]
 use crate::send::probe_uia;
 
+#[cfg(windows)]
 pub(crate) fn status_json() -> Json {
     let cfg_path = config_path();
     let window = win::find_wechat_window();
@@ -78,3 +85,7 @@ pub(crate) fn status_json() -> Json {
     ])
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn status_json() -> Json {
+    crate::platform::linux::status::status_json()
+}

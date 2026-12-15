@@ -26,11 +26,12 @@ fn schema_mode() -> Json {
             Json::str_of("auto"),
             Json::str_of("uia"),
             Json::str_of("visual"),
+            Json::str_of("ax"),
         ])),
         (
             "description",
             Json::str_of(
-                "auto（默认）先用 UI Automation，窗口不可用时自动降级视觉；uia 强制 UIA；visual 强制截图+OCR。",
+                "Linux 支持 auto（默认，等同 ax）与 ax（AT-SPI 只读定位 + X11/XTest 输入）；uia / visual 仅 Windows 可用，Linux 会返回 SEND_MODE_UNSUPPORTED。",
             ),
         ),
     ])

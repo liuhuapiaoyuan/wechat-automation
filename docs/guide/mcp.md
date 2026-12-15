@@ -3,7 +3,9 @@
 `wechat-automation mcp` 是一个 **stdio** 传输的 MCP（Model Context Protocol）服务器：
 stdin 读换行分隔的 JSON-RPC 2.0 请求，stdout 只写协议响应，日志全部走 stderr。
 
-- 写能力：发文本 / 图片 / 文件（复用 `wechat::Controller` 与 `visual`）；
+> 平台差异：Windows 的写工具支持文本 / 图片 / 文件（UIA 或视觉）；Ubuntu v1 只支持文本（`ax`：AT-SPI 只读核验 + X11/XTest 输入 + `xclip` 粘贴）。Linux 上 `uia` / `visual` 返回 `SEND_MODE_UNSUPPORTED`，图片 / 文件返回 `SEND_KIND_UNSUPPORTED`；11 个工具仍全部列出。详见 [linux.md](linux.md)。
+
+- 写能力：Windows 发文本 / 图片 / 文件（复用 `wechat::Controller` 与 `visual`）；Ubuntu v1 仅文本（`ax`）；
 - 读能力：密钥只读提取、会话列表、未读消息、历史消息、联系人搜索（复用 `wcdb`）；
 - 设计取舍与数据模型见 [../design/mcp-server.md](../design/mcp-server.md)。
 
@@ -24,11 +26,24 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 }
 ```
 
+Ubuntu 的 `command` 改为实际可执行文件路径（如 `/home/you/.local/bin/wechat-automation`），`args` 仍是 `["mcp"]`：
+
+```json
+{
+  "mcpServers": {
+    "wechat": {
+      "command": "/home/you/.local/bin/wechat-automation",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
 可选环境变量：
 
 | 变量 | 作用 |
 | --- | --- |
-| `WECHAT_DB_KEYS` | 密钥文件路径（默认 `%LOCALAPPDATA%\wechat-automation\db_keys.json`） |
+| `WECHAT_DB_KEYS` | 密钥文件路径（Windows 默认 `%LOCALAPPDATA%\wechat-automation\db_keys.json`；Ubuntu 默认 `$XDG_STATE_HOME/wechat-automation/db_keys.json`，即 `~/.local/state/wechat-automation/db_keys.json`） |
 | `WECHAT_AUTOMATION_CONFIG` | `config.json` 路径（日志、发送模式、LLM 决策等） |
 | `WECHAT_ACCOUNT_DIR` | 微信账号数据目录（账号目录本身或 `xwechat_files` 父目录） |
 
@@ -51,6 +66,8 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 | `wechat_search_contacts` | `query?`, `limit?`(1-200, 默认 20) | `{count,contacts:[{chat_id,display_name,nick_name,remark,alias,is_group}]}` |
 | `wechat_extract_keys` | `out_path?` | `{ok,code,message,matched,total,pids,elapsed_ms,keys_file}`，**不返回密钥内容** |
 | `wechat_screenshot` | `search?`, `region?{x,y,width,height}` | `{ok,path,width,height,window,region,message,next}`：**只截图不识别**，看图交给宿主的多模态模型 |
+
+Ubuntu 上 `wechat_status` 的顶层还含 `platform:"linux"`；`wechat` 对象有 `ax_usable`、`atspi`、`x11`、`wechat_pids`、`wayland_session`（`uia_usable` 恒为 false），`window_found` / `window_handle` / `window_title` / `window_visible` 来自 X11；`send.default_mode` 为 `ax`。`local_db` 字段与 Windows 相同。`wechat_screenshot` 在 Ubuntu 只支持 X11 整窗或 `region`，`search` 未实现。
 
 ### 未读数字段怎么读
 
@@ -100,7 +117,7 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 
 ---
 
-## 4. 发送后端：UIA vs 视觉
+## 4. 发送后端：Windows 的 UIA / 视觉，Ubuntu 的 ax
 
 | 微信版本 | UI Automation | 默认路径 | 实测耗时 |
 | --- | --- | --- | --- |
@@ -108,6 +125,8 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 | 4.x（Qt `Qt51514QWindowIcon` + `MMUIRenderSubWindowHW`） | 只有 2-3 个空壳节点 | `visual`（截图 + 微信内置 OCR） | 7-9 秒 |
 
 `mode: "auto"` 先用 `wechat_status` 同款探测（`uia_elements <= 5` 视为不可用）决定后端，不白跑 UIA。视觉模式发送前会**核验会话标题**，名字歧义或找不到就报错，不猜人。
+
+Ubuntu v1 没有 UIA / 视觉通路：默认 `mode:"auto"` 在 Linux 解析为 `"ax"`；显式传 `"uia"` / `"visual"` 会得到 `SEND_MODE_UNSUPPORTED`。`ax` 不做截图或 OCR，只通过 AT-SPI 只读信号 + X11 几何 + XTest + `xclip` 工作；`wechat_send_image` / `wechat_send_file` 返回 `SEND_KIND_UNSUPPORTED`（在操作 UI 前）。`mode` 的 schema enum 为 `auto` / `uia` / `visual` / `ax`。
 
 ---
 
@@ -131,6 +150,8 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 | `KEYS_EXTRACT_FAILED` | 密钥扫描失败（微信未登录 / 结构变化） |
 | `UNKNOWN_TOOL` | 工具名不存在 |
 
+Ubuntu 的常见附加错误码：`SEND_MODE_UNSUPPORTED`、`SEND_KIND_UNSUPPORTED`、`ATSPI_UNAVAILABLE`、`X11_UNAVAILABLE`、`XTEST_UNAVAILABLE`、`WAYLAND_UNSUPPORTED`、`WECHAT_WINDOW_NOT_FOUND`、`TARGET_AMBIGUOUS`、`TARGET_VERIFY_FAILED`、`MODAL_DIALOG_PRESENT`、`GEOMETRY_MISMATCH`、`INPUT_NOT_CONFIRMED`、`CLIPBOARD_TEXT_FAILED`、`SEND_UNCONFIRMED`。其中 `SEND_UNCONFIRMED` 表示已按回车但无法确认是否发送成功，**不要自动重试**；`INPUT_NOT_CONFIRMED` 表示回车前回读不一致、已中止。完整处置见 [troubleshooting.md §8](troubleshooting.md) 与 [linux.md](linux.md)。
+
 ---
 
 ## 6. 排障
@@ -139,6 +160,7 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 2. 发送失败先看 `backend` 与 `code`；`candidates` 列出相近会话，换更精确的名字重试；
 3. 读库失败看 `local_db.keys_file` 是否存在，必要时 `wechat-automation keys --json` 重跑；
 4. 详细 UIA 树：`wechat-automation doctor wx 3 200`；OCR/视觉：`wechat-automation ocr --window --lines`。
+5. Ubuntu：先跑 `wechat-automation doctor --json`，看 `wechat.atspi` / `wechat.x11` / `wechat.ax_usable` 与 `local_db`；发送前可 `send --dry-run --json`。不要用 sudo 运行 `send` / `serve` / `mcp`，Xorg 为支持基线，详见 [linux.md](linux.md)。
 
 ---
 
@@ -146,4 +168,5 @@ Claude Desktop（`claude_desktop_config.json`）或任何支持 stdio MCP 的客
 
 - [skill.md](skill.md) — 用 `npx skills add` 一次性装好技能 + exe（推荐）
 - [../design/mcp-server.md](../design/mcp-server.md) — 协议、工具面与分期的设计文档
+- [linux.md](linux.md) — Ubuntu v1 安装、Xorg/AT-SPI 准备与安全边界
 - [troubleshooting.md](troubleshooting.md) — 全部错误码与症状处置

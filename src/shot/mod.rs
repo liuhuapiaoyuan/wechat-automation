@@ -17,14 +17,19 @@
 //! - [`capture`](mod@capture)：截图、落盘、历史清理；
 //! - [`cli`](mod@cli)：`screenshot` 子命令。
 
+#[cfg(windows)]
 mod capture;
+#[cfg(windows)]
 mod cli;
 pub mod target;
 
 use crate::json::Json;
+#[cfg(windows)]
 use crate::visual::Visual;
 
-pub use self::target::{parse_point, point_from_json, Frame, Region};
+#[cfg(windows)]
+pub use self::target::parse_point;
+pub use self::target::{point_from_json, Frame, Region};
 
 pub const TARGET: &str = "shot";
 
@@ -71,6 +76,7 @@ impl Shot {
 /// 截取微信窗口；`search` 有值时先在搜索框里输入并等结果出现。
 ///
 /// 先搜索再截图，保证宿主看到的布局和发送工具重新搜索后的布局一致。
+#[cfg(windows)]
 pub fn capture(search: Option<&str>, region: Option<Region>) -> Result<Shot, String> {
     let visual = Visual::from_config()?;
     if let Some(name) = search {
@@ -85,11 +91,24 @@ pub fn capture(search: Option<&str>, region: Option<Region>) -> Result<Shot, Str
 }
 
 /// 用已经绑定好的窗口截图（调用方已经在对话里，不再重复激活）。
+#[cfg(windows)]
 pub fn capture_window(visual: &Visual, region: Option<Region>) -> Result<Shot, String> {
     capture::capture_window(visual, region)
 }
 
 /// `screenshot` 子命令入口，返回退出码。
+#[cfg(windows)]
 pub fn run_cli(args: &[String]) -> i32 {
     cli::run_cli(args)
+}
+
+/// Linux 的 X11 截图入口（CLI 参数解析在 platform::linux::cli）。
+#[cfg(target_os = "linux")]
+pub fn run_cli(args: &[String]) -> i32 {
+    crate::platform::linux::cli::run_screenshot(args)
+}
+
+#[cfg(target_os = "linux")]
+pub fn capture(search: Option<&str>, region: Option<Region>) -> Result<Shot, String> {
+    crate::platform::linux::screen::capture(search, region)
 }

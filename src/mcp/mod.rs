@@ -21,7 +21,7 @@ pub mod shot;
 pub mod view;
 pub mod tools;
 
-use crate::win;
+#[cfg(windows)] use crate::win;
 
 pub const TARGET: &str = "mcp";
 
@@ -56,6 +56,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     // stdio 下 stdout 是协议通道：确保写出的 UTF-8 字节不会被控制台代码页改写。
+    #[cfg(windows)]
     win::set_console_utf8();
     protocol::serve()
 }

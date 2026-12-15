@@ -25,11 +25,23 @@ use std::time::Instant;
 
 mod cli;
 mod dbs;
+#[cfg(windows)]
 mod scan;
+#[cfg(target_os = "linux")]
+mod scan_linux;
 
 pub use cli::run_cli;
 use dbs::collect_dbs;
+#[cfg(windows)]
 use scan::{fixed_hex, scan_process, weixin_pids};
+#[cfg(target_os = "linux")]
+use scan_linux::{fixed_hex, scan_process, weixin_pids};
+
+/// Linux 平台模块（状态、X11 前台校验）共享的微信进程列表。
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_weixin_pids() -> Vec<u32> {
+    weixin_pids()
+}
 
 pub(super) const TARGET: &str = "wcdb.keys";
 
@@ -74,7 +86,11 @@ pub fn extract_to_keys_file(out_path: &Path) -> Result<ExtractReport, String> {
 
     let pids = weixin_pids();
     if pids.is_empty() {
-        return Err("Weixin.exe 未运行：请先打开并登录微信，再提取密钥".to_string());
+        #[cfg(windows)]
+        let message = "Weixin.exe 未运行：请先打开并登录微信，再提取密钥";
+        #[cfg(target_os = "linux")]
+        let message = "未发现官方 Linux 微信进程（/opt/wechat/wechat 等）：请先打开并登录微信再提取；只有已安装的官方微信才被识别";
+        return Err(message.to_string());
     }
 
     let ctx = Ctx::new()?;
@@ -96,9 +112,12 @@ pub fn extract_to_keys_file(out_path: &Path) -> Result<ExtractReport, String> {
     }
 
     if key_by_salt.is_empty() {
-        return Err(
-            "没有扫描到可校验的数据库密钥：请确认微信已登录、版本为 4.x，并保持运行".to_string(),
-        );
+        #[cfg(windows)]
+        let message = "没有扫描到可校验的数据库密钥：请确认微信已登录、版本为 4.x，并保持运行".to_string();
+        #[cfg(target_os = "linux")]
+        let message = "没有扫描到可校验的数据库密钥：请确认微信已登录且是官方 4.x；"
+            .to_string() + "若日志显示 /proc/<pid>/mem 读取被拒，请用 sudo wechat-automation keys 重试（仅只读 /proc 内存，不 ptrace attach；不推荐长期授予 CAP_SYS_PTRACE）";
+        return Err(message);
     }
 
     let mut entries: Vec<keys::KeyEntry> = Vec::new();

@@ -84,7 +84,10 @@ impl Store {
     /// 解密（或复用缓存）后只读打开一个库。
     fn open_db(&self, rel_path: &str) -> Result<Db, StoreError> {
         let entry = self.entry_for(rel_path)?;
+        #[cfg(windows)]
         let src = self.db_dir.join(rel_path.replace('/', "\\"));
+        #[cfg(not(windows))]
+        let src = self.db_dir.join(rel_path);
         if !src.is_file() {
             return Err(StoreError::DbNotFound(src.display().to_string()));
         }
@@ -207,9 +210,8 @@ mod tests {
 
     #[test]
     fn infers_self_username_from_account_dir() {
-        let name = infer_self_username(Path::new(
-            r"D:\个人资料\文档\xwechat_files\liuhuapiaoyuan_da25",
-        ));
+        let account_dir = Path::new("xwechat_files").join("liuhuapiaoyuan_da25");
+        let name = infer_self_username(&account_dir);
         assert_eq!(name, "liuhuapiaoyuan");
     }
 }

@@ -1,7 +1,6 @@
 //! Logging subsystem: mimics Python logging with a file + stderr handler.
 
 use crate::json::Json;
-use crate::win;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -89,7 +88,10 @@ pub fn set_console_enabled(enabled: bool) {
 }
 
 pub fn timestamp() -> String {
-    let st = win::local_time();
+    #[cfg(target_os = "linux")]
+    let st = crate::platform::linux::time::local_time();
+    #[cfg(not(target_os = "linux"))]
+    let st = crate::win::local_time();
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02},{:03}",
         st.year, st.month, st.day, st.hour, st.minute, st.second, st.milliseconds

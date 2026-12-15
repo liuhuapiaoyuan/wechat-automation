@@ -108,6 +108,9 @@ impl DbCache {
         let current = signature_of(src);
 
         if dst.is_file() {
+            // 旧版本或异常退出可能留下更宽松的权限；每次复用前收紧。
+            #[cfg(target_os = "linux")]
+            let _ = crate::platform::linux::fs::chmod_private(&dst);
             if let Some(meta) = self.read_meta(&meta_path) {
                 if meta.db == current.db && meta.wal == current.wal {
                     return Ok(dst);
@@ -133,6 +136,10 @@ impl DbCache {
         let key_ctx = self.key_for(ctx, entry, src)?;
         let aes = key_ctx.aes()?;
         if let Some(parent) = dst.parent() {
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::fs::ensure_private_dir(parent)
+                .map_err(|err| format!("创建缓存目录失败: {}", err))?;
+            #[cfg(not(target_os = "linux"))]
             std::fs::create_dir_all(parent)
                 .map_err(|err| format!("创建缓存目录失败: {}", err))?;
         }
@@ -188,6 +195,9 @@ impl DbCache {
             ("rel_path", Json::str_of(rel_path)),
             ("version", Json::Int(CACHE_VERSION)),
         ]);
+        #[cfg(target_os = "linux")]
+        let _ = crate::platform::linux::fs::write_private(path, json.dumps_utf8().as_bytes());
+        #[cfg(not(target_os = "linux"))]
         let _ = std::fs::write(path, json.dumps_utf8());
     }
 }
@@ -211,5 +221,24 @@ mod tests {
     fn wal_path_appends_suffix() {
         let path = wal_path(Path::new(r"D:\x\session.db"));
         assert_eq!(path.to_string_lossy(), r"D:\x\session.db-wal");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cache_files_are_private_on_linux() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("wechat-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("db_cache");
+        crate::platform::linux::fs::ensure_private_dir(&dir).expect("private cache dir");
+        let meta = dir.join("sample.meta");
+        let cache = DbCache::with_dir(dir.clone());
+        let sig = Signature { db: (1, 2), wal: (0, 0) };
+        cache.write_meta(&meta, &sig, 0, "message/message_0.db");
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(&meta).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -20,7 +20,7 @@ pub const RO_INIT_MULTITHREADED: i32 = 1;
 /// apartment model; harmless for our usage.
 const RPC_E_CHANGED_MODE: HRESULT = 0x8001_0106u32 as HRESULT;
 
-#[link(name = "runtimeobject")]
+#[cfg_attr(windows, link(name = "runtimeobject"))]
 extern "system" {
     pub fn WindowsCreateString(source: *const u16, len: u32, out: *mut HSTRING) -> HRESULT;
     pub fn WindowsDeleteString(string: HSTRING) -> HRESULT;
@@ -34,7 +34,7 @@ extern "system" {
     ) -> HRESULT;
 }
 
-#[link(name = "ole32")]
+#[cfg_attr(windows, link(name = "ole32"))]
 extern "system" {
     pub fn CoTaskMemFree(ptr: *mut c_void);
 }

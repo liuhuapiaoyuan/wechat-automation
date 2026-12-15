@@ -2,6 +2,8 @@
 
 > 写给要改这个仓库的人。只想用的话看 [README](../README.md)。
 
+> 平台范围：Windows 10/11 x64 继续是完整后端（UIA、视觉 OCR、HTTP 服务与队列、monitor、bundle 等）；Ubuntu 22.04/24.04 x64 是 v1 新后端，支持只读本地库、文本发送（AT-SPI + X11/XTest + xclip）、`serve` HTTP 与 X11 截图。Linux 暂不支持图片/文件发送、视觉/OCR 发送、monitor 与 bundle。M0 真机验证仍未完成，见 [design/linux-support.md](design/linux-support.md) 与 [guide/linux.md](guide/linux.md)。
+
 ## 1. 设计目标与由此产生的约束
 
 | 目标 | 落进代码里的硬约束 |
@@ -75,6 +77,16 @@
 
 这样做的理由：不需要给工具配任何视觉 API Key，聊天内容也不会为了「定位一个会话」而发给第三方；坐标在窗口内，窗口被拖动也不影响（点击前重新取窗口矩形）。见 [design/visual-and-ocr.md](design/visual-and-ocr.md)。
 
+### 3.4 Ubuntu/Linux 后端（v1）
+
+Linux 与 Windows 共用配置、JSON、MCP 路由、`wcdb` 查询/解码/附件层和 `SendResult`，平台差异由 `#[cfg]` 与 `src/platform/linux/` 隔离；Windows 逻辑保持原样。范围与取舍详见 [design/linux-support.md](design/linux-support.md)。
+
+- **只读链路**：`wcdb/memsniff/scan_linux.rs` 读 `/proc/<pid>/maps` 与 `/proc/<pid>/mem`（`pread`），不 attach、不用 ptrace；受 Yama `ptrace_scope` 限制，取钥需要 euid 0 或 `CAP_SYS_PTRACE`。`wcdb/crypto/linux.rs` 通过运行时 `dlopen` 的 `libcrypto.so.3` 调 OpenSSL EVP 做 PBKDF2 / HMAC / AES，`wcdb/sqlite_linux.rs` 动态加载 `libsqlite3.so.0`，继续只操作解密副本。账号目录、密钥文件与缓存遵循 XDG 路径。
+- **文本写入链路**：Linux 的 `mode=auto` 只映射为 `ax`；`uia` / `visual` / Windows 的 `point` 收到 `SEND_MODE_UNSUPPORTED`，图片与文件在操作 UI 前返回 `SEND_KIND_UNSUPPORTED`。`platform/linux/send/` 用只读 AT-SPI 快照、X11 窗口几何与 XTest 输入、`xclip`（CLIPBOARD 选区，`Ctrl+V` 粘贴）。发送前必须同时满足「AT-SPI chat frame 名 == 目标」和「主窗口会话列表对应项 SELECTED」，并核对前台窗口、几何映射、无模态对话框、输入框回读与焦点；回车后绝不自动重试，无法确认则返回 `SEND_UNCONFIRMED`。AT-SPI 的 Action / EditableText setter 不调用（第三方实测会令 Qt 微信 SIGSEGV）。
+- **截图**：`platform/linux/screen.rs` 只对 X11 窗口截图并编码 PNG，支持整窗与 region；不支持 `--search`。不支持视觉/OCR 发送、monitor、bundle 与 `ocr` 子命令。
+- **互斥**：Linux 的 `mcp/send/lock.rs` 用 `flock(LOCK_EX|LOCK_NB)`，锁文件位于 `XDG_RUNTIME_DIR`（不可用则 state 目录），等价于 Windows 的跨进程发送锁。
+- **验证边界**：Linux 构建、单测与纯函数测试已可在无 GUI 环境运行；AT-SPI/XTest/真实微信库的 M0 真机验证未完成。详见 [guide/linux.md](guide/linux.md) 的「已验证 / 待验证」。
+
 ## 4. 进程与线程模型
 
 | 入口 | 进程/线程 | 说明 |
@@ -110,15 +122,21 @@ src/
 ├─ mcp/             MCP Server（stdio）
 │  ├─ protocol.rs     握手、方法分发、结果封装
 │  ├─ tools.rs        11 个工具的定义与路由
-│  ├─ send/           发送工具：确认、锁、状态
+│  ├─ send/           发送工具：确认、锁（Windows 命名互斥量 / Linux flock）、状态
 │  ├─ read/           读工具：库打开、参数校验
 │  └─ view/           消息/会话/附件的视图对象
 │
+├─ platform/linux/   Ubuntu 平台层（cfg 隔离）
+│  ├─ paths.rs / sys.rs / fs.rs / time.rs / dl.rs   XDG 路径、sudo chown、0600 文件、localtime、dlopen
+│  ├─ atspi.rs / x11.rs / screen.rs / png.rs        只读无障碍快照、窗口几何与 XTest、X11 截图与 PNG
+│  ├─ send/            ax 文本发送：选择器、几何校验、剪贴板、编排
+│  └─ app.rs / http.rs / cli.rs / doctor.rs / status.rs   serve/队列、std HTTP、CLI、诊断、状态
+│
 ├─ wcdb/            本地库访问（只读）
-│  ├─ memsniff/       扫内存取密钥（Toolhelp32 + VirtualQueryEx + 指针扫描）
-│  ├─ crypto.rs       SQLCipher 4：PBKDF2 / AES-256-CBC / HMAC-SHA512（bcrypt.dll）
+│  ├─ memsniff/       扫内存取密钥（Windows Toolhelp32；Linux /proc maps + mem pread）
+│  ├─ crypto/         SQLCipher 4：PBKDF2 / AES-256-CBC / HMAC-SHA512（Windows bcrypt.dll / Linux OpenSSL EVP）
 │  ├─ cache.rs        解密副本、源库变更检测、WAL 增量、LRU 上限
-│  ├─ sqlite.rs       winsqlite3.dll 动态绑定
+│  ├─ sqlite.rs / sqlite_linux.rs   winsqlite3.dll / libsqlite3.so.0 动态绑定
 │  ├─ decode.rs       消息解码（zstd、XML、群聊前缀）
 │  ├─ attach/         附件：.dat V1/V2、wxgf(HEIF)、预览图回退
 │  └─ store/          查询层：会话、消息、联系人、未读、状态
@@ -168,6 +186,8 @@ ruzstd = { path = "vendor/ruzstd", default-features = true }
 | 键鼠 | `src/input.rs` | SendKeys 记号解释器 + `SendInput` |
 | MD5 | `src/md5.rs` | 附件缓存文件名 |
 
+Linux 不引入新的 crate、build.rs 或 vendored C 代码。系统库经 `src/platform/linux/dl.rs` 在运行时 `dlopen`：`libcrypto.so.3`（OpenSSL EVP）、`libsqlite3.so.0`、`libatspi.so.0`、`libX11.so.6`、`libXtst.so.6`；调用 libatspi 前先用外部 `gdbus` 查询 `org.a11y.Bus.GetAddress`，因为总线缺失时 libatspi 会经 `g_error` 中止整个进程；剪贴板还调用外部 `xclip`。缺库时诊断会给出 Ubuntu apt 包名。发布基线是 Ubuntu 22.04（glibc 2.35），Ubuntu 24.04 只做构建/测试。
+
 ## 7. 关键取舍
 
 **1. 为什么手写 COM 而不是用 `uiautomation` crate**
@@ -188,6 +208,9 @@ ruzstd = { path = "vendor/ruzstd", default-features = true }
 **6. 为什么 `serve` 的 HTTP 语义要和 Flask 逐字节一致**
 这个项目是原版的重写，已有调用方按原版响应写了解析代码。保持 `jsonify` 的转义、键序、分隔符，是为了让升级不破坏调用方。
 
+**7. 为什么 Ubuntu v1 只发文本，而且不调用 AT-SPI 的 Action / EditableText setter**
+官方 Linux 微信是 Qt 应用：AT-SPI 只读 getter 可用来确认窗口标题、会话是否 SELECTED、输入框内容与焦点，但第三方实测通过 AT-SPI 调 Action 或 EditableText setter 会让微信进程 SIGSEGV。因此写路径坚持只读 AT-SPI + X11 几何 + XTest 真实输入 + xclip 粘贴，且先用「标题 + SELECTED」两道独立信号核验；回车后的结果不确定时只报告 `SEND_UNCONFIRMED`，不会自动重试，避免重复发送。v1 先用最保守的写入面换取可验证的安全边界，图片/文件与视觉等后续能力不阻塞读和文本发送。
+
 ## 8. 扩展指南
 
 **加一个 MCP 工具**：在 `src/mcp/tools.rs` 加定义与路由，实现放 `src/mcp/send/` 或 `src/mcp/read/`，返回值统一走 `src/mcp/outcome.rs`（`ok/code/message` + `structuredContent`）。注意标注 `readOnlyHint` / `destructiveHint`，客户端据此决定是否弹确认。
@@ -205,3 +228,5 @@ ruzstd = { path = "vendor/ruzstd", default-features = true }
 - [design/visual-and-ocr.md](design/visual-and-ocr.md) — 截图、OCR、离线包、坐标
 - [design/mcp-server.md](design/mcp-server.md) — MCP 协议与工具面设计
 - [porting.md](porting.md) — 与 Python 原版的逐项对照
+- [guide/linux.md](guide/linux.md) — Ubuntu 安装、使用与验证边界
+- [design/linux-support.md](design/linux-support.md) — Linux 后端的范围、约束与 M0 调研清单

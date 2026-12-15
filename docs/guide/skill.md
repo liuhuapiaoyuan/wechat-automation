@@ -2,9 +2,11 @@
 
 这是**推荐**的用法：让 Claude Code / Codex / DSH / Cursor 这类 Agent 直接会「看微信、发微信」，你只用自然语言下指令。
 
-技能目录 `skills/wechat-automation/` 是一个完整的安装单元：说明书（`SKILL.md`）+ 一行式脚本（`scripts/wechat.ps1`）+ **预编译 exe**（`bin/wechat-automation.exe`，静态链接，约 1.8 MB）。装完就能用，不需要 Rust、不需要 VC++ 运行库、不需要先构建仓库。
+技能目录 `skills/wechat-automation/` 是一个完整的安装单元：说明书（`SKILL.md`）+ 一行式脚本（Windows `scripts/wechat.ps1`，Ubuntu `scripts/wechat.sh`）+ **预编译二进制**（Windows `bin/wechat-automation.exe`，Ubuntu `bin/wechat-automation-linux-x64`）。Windows exe 静态链接，约 1.8 MB，不需要 Rust 或 VC++ 运行库；Ubuntu 版需要系统运行库和 `python3` 来跑辅助脚本，详见 [Ubuntu 指南](linux.md)。
 
 ## 1. 安装
+
+> 本页的 PowerShell、`install.ps1`、`%USERPROFILE%` 路径适用于 Windows。Ubuntu 的安装、依赖和 `bash scripts/wechat.sh` 用法见 [Ubuntu 指南](linux.md)，移动端不受支持。
 
 ```powershell
 # 先看看仓库里有哪些技能

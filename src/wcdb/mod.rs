@@ -8,4 +8,6 @@ pub mod keys;
 pub mod memsniff;
 pub mod model;
 pub mod sqlite;
+#[cfg(target_os = "linux")]
+mod sqlite_linux;
 pub mod store;

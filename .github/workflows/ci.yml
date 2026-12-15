@@ -26,3 +26,24 @@ jobs:
         run: cargo build --release --offline --locked
       - name: Test
         run: cargo test --offline --locked
+
+  linux:
+    name: linux (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release --offline --locked
+      - name: Test
+        run: cargo test --offline --locked
+      - name: Smoke test (no desktop)
+        run: |
+          ./target/release/wechat-automation version
+          ./target/release/wechat-automation --help
+          bash skills/wechat-automation/scripts/wechat.sh --help

@@ -15,7 +15,7 @@ use crate::win;
 use crate::win::{SOCKADDR_IN, SOCKET};
 
 // win 模块没有导出 getsockname，这里就近声明，用于取回 bind 后实际分配的地址。
-#[link(name = "ws2_32")]
+#[cfg_attr(windows, link(name = "ws2_32"))]
 extern "system" {
     fn getsockname(s: SOCKET, name: *mut SOCKADDR_IN, len: *mut i32) -> i32;
 }

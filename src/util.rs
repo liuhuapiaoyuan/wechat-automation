@@ -93,9 +93,18 @@ pub fn expand_user(input: &str) -> String {
         None => (rest, ""),
     };
     let home = if user.is_empty() {
-        std::env::var("USERPROFILE")
-            .ok()
-            .or_else(|| std::env::var("HOME").ok())
+        #[cfg(target_os = "linux")]
+        {
+            std::env::var("HOME")
+                .ok()
+                .or_else(|| std::env::var("USERPROFILE").ok())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            std::env::var("USERPROFILE")
+                .ok()
+                .or_else(|| std::env::var("HOME").ok())
+        }
     } else {
         std::env::var("USERPROFILE").ok()
     };
@@ -180,6 +189,12 @@ pub fn format_timestamp(seconds: i64) -> String {
 }
 
 /// 本机时区相对 UTC 的偏移秒数（含当前夏令时）。
+#[cfg(target_os = "linux")]
+fn local_offset_seconds() -> i64 {
+    crate::platform::linux::time::local_offset_seconds()
+}
+
+#[cfg(not(target_os = "linux"))]
 fn local_offset_seconds() -> i64 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
