@@ -52,6 +52,8 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
 
 > 上表是 Windows 完整能力。Ubuntu v1 仅支持读类全部、`wechat_send_text` 与 X11 `wechat_screenshot`；`wechat_send_image` / `wechat_send_file` 会返回 `SEND_KIND_UNSUPPORTED`，不会操作界面。
 
+> **Windows 写模式**：通过 Agent 技能发送时，默认走 **DSH-电脑自动化**（用 DSH 的 cua 工具操作微信窗口，见技能 §3.0）；只有选择了 **鼠标控制**，才调用上表的 `wechat_send_*`（UIA / 视觉 / `point` 流程）。首次用 `install.ps1` 安装会询问并存下选择；`npx skills add` 不运行安装脚本，没有保存值时默认 `dsh`。
+
 同一套能力有三种入口：**MCP 工具**（给 Agent）、**HTTP API**（给后台服务）、**CLI**（给人调试）。语义一致，错误码共用。
 
 ## 典型场景
@@ -86,6 +88,8 @@ npx skills add liuhuapiaoyuan/wechat-automation -g -y --copy
 这一行做完三件事：装好 `SKILL.md`（Agent 才知道什么时候该用、怎么用）、装好预编译 exe、把工具接进技能的调用约定。**不用装 Rust、Python 或 Node 运行时**——`npx` 只是下载器。
 
 装完就可以在 Agent 里说「看下微信谁找我」。技能会自动调用 exe，包括首次读库时自动提取密钥（约 4 秒，只做一次）。
+
+> **写操作模式**：首次运行 `install.ps1` 会问一次——`[1] DSH-电脑自动化`（直接回车，默认）或 `[2] 鼠标控制`，保存在 `%LOCALAPPDATA%\wechat-automation\automation-mode.txt`，重装沿用。`npx skills add` 装法不经过安装脚本，没有保存值时默认 `dsh`；要改用鼠标控制，可明确对 Agent 说「鼠标控制」，或跑 `install.ps1 -Mode mouse` 保存。
 
 <details>
 <summary>从本仓库安装（开发时）</summary>
@@ -179,6 +183,8 @@ cargo build --release --offline
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
+首次运行会问一次微信操作模式（只影响写操作）：直接回车或 `1` 是 **DSH-电脑自动化**（默认，用 DSH 的 cua 工具操作微信窗口）；`2` 是 **鼠标控制**（沿用 `wechat-automation.exe` 的 UIA / 视觉定位 / 鼠标输入流程）。选择保存在 `%LOCALAPPDATA%\wechat-automation\automation-mode.txt`（`dsh` / `mouse`），重装时沿用。
+
 | 参数 | 作用 |
 | --- | --- |
 | `-SkipBuild` | 跳过编译，用现成的 exe |
@@ -186,6 +192,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | `-Bundle` | 生成微信 OCR 离线包（约 55 MB） |
 | `-Global` | 配置装到 `%LOCALAPPDATA%\wechat-automation` |
 | `-NoSkill` | 不装技能 |
+| `-Mode dsh` / `-Mode mouse` | 指定并保存微信操作模式，跳过询问；`dsh` = DSH-电脑自动化（默认），`mouse` = 鼠标控制 |
+| `-NoPrompt` | 不询问：有保存值时沿用，没有则用默认的 `dsh` |
 
 ### 环境要求
 
@@ -209,6 +217,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ## 五分钟上手（Windows）
 
 Ubuntu 的操作路径（`doctor` → `init` → `keys` / `mcp` → `send --dry-run` → `send` → `screenshot`）见 [Linux 指南](docs/guide/linux.md)。
+
+下面先用 exe 手工验证 CLI / UIA 的发送链路（属于**鼠标控制**）；Agent 技能默认的 **DSH-电脑自动化** 是用 DSH 的 cua 工具操作微信窗口，不走这条命令，见 [SKILL.md §3.0](skills/wechat-automation/SKILL.md)。
 
 ```powershell
 # 1. 确认环境：窗口、UIA 概况、OCR 引擎

@@ -1,20 +1,22 @@
-# wechat-automation 一键安装脚本（Windows PowerShell 5.1+ / PowerShell 7+）
+﻿# wechat-automation 一键安装脚本（Windows PowerShell 5.1+ / PowerShell 7+）
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
 #   .\install.ps1 -Port 9000
 #   .\install.ps1 -SkipBuild -NoSkill
 #   .\install.ps1 -Global          # 全局安装：复制 exe/config 到 %LOCALAPPDATA%\wechat-automation 并加入用户 PATH
+#   .\install.ps1 -Mode mouse      # 指定微信操作模式：dsh=DSH-电脑自动化（默认），mouse=鼠标控制
 #
-# 本文件以 UTF-8（无 BOM）保存。Windows PowerShell 5.1 会把无 BOM 的脚本按系统
-# ANSI 代码页解码，直接写在代码里的中文会变成乱码、甚至导致整个脚本解析失败。
-# 因此全部中文文案都写成 "#@msg 键=文案" 注释行，运行时按 UTF-8 读回本文件提取；
-# 这样 5.1 与 7 都能正确显示中文，同时文件保持无 BOM。
+# 本文件以 UTF-8（带 BOM）保存。Windows PowerShell 5.1 对无 BOM 的脚本会按系统
+# ANSI 代码页解码：中文注释也可能吞掉换行，导致整个脚本解析失败。BOM 让 5.1 与 7
+# 都能按 UTF-8 正确解析。全部中文文案仍写成 "#@msg 键=文案" 注释行，运行时按
+# UTF-8 读回本文件提取，这样 5.1 与 7 都能正确显示中文。
 #
 # 步骤：检查 cargo → cargo build --release --offline → 缺少配置时执行 init
 #       →（-Bundle）生成微信 OCR 离线包 →（-Global）复制 exe/config 到
 #       %LOCALAPPDATA%\wechat-automation 并加入用户 PATH
 #       → 把 skills\wechat-automation 装到 %USERPROFILE%\.agents\skills\wechat-automation
+#       → 首次安装询问微信操作模式（DSH-电脑自动化 默认 / 鼠标控制）并保存，之后沿用
 
 [CmdletBinding()]
 param(
@@ -22,7 +24,9 @@ param(
     [int]$Port = 8808,
     [switch]$NoSkill,
     [switch]$Bundle,
-    [switch]$Global
+    [switch]$Global,
+    [string]$Mode = "",
+    [switch]$NoPrompt
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,6 +35,26 @@ $ErrorActionPreference = "Stop"
 # 中文文案表（只放在注释里，原因见文件头）
 # ---------------------------------------------------------------------------
 #@msg Banner=微信自动化服务 · 安装脚本
+#@msg StepMode=微信操作模式（写操作：发文本/图片/文件）
+#@msg ModeIntro=请选择微信操作模式（首次安装询问一次，之后沿用）：
+#@msg ModeOptionDsh=  [1] DSH-电脑自动化（默认）— 用 DSH 的 cua 工具操作微信窗口（截图 / 点击 / 粘贴 / 回车）
+#@msg ModeOptionMouse=  [2] 鼠标控制 — 用 wechat-automation.exe 原有的 UIA / 视觉定位 / 鼠标输入流程
+#@msg ModePrompt=输入 1 或 2 后回车（直接回车 = 1，DSH-电脑自动化）：
+#@msg ModeInvalid=输入无效，请输入 1 或 2（直接回车 = 1）：
+#@msg ModeAskFailed=未能读取输入，使用默认的 DSH-电脑自动化。
+#@msg ModeDefault=未指定 -Mode，使用默认的 DSH-电脑自动化。
+#@msg ModeExisting=沿用已保存的微信操作模式：
+#@msg ModeSaved=微信操作模式已保存：
+#@msg ModeParam=已按 -Mode 保存微信操作模式：
+#@msg ModeInvalidParam=-Mode 只能是 dsh（DSH-电脑自动化）或 mouse（鼠标控制）：
+#@msg ModeNameDsh=DSH-电脑自动化
+#@msg ModeNameMouse=鼠标控制
+#@msg ModeFile=模式文件：
+#@msg ModeWriteFailed=写入模式文件失败（选择不会保存）：
+#@msg ModeDshHint=DSH-电脑自动化 走 DSH 的「自动电脑操作」；首次使用请按 DSH 提示授权，系统键鼠需在 DSH 设置中允许。
+#@msg ModeMouseHint=鼠标控制 使用原 wechat-automation.exe 的 UIA / 视觉流程（--visual / point）。
+#@msg ModeSummary=当前微信操作模式：
+#@msg ModeChangeTip=改模式：install.ps1 -Mode dsh 或 install.ps1 -Mode mouse（也可直接改模式文件）
 #@msg StepEnv=检查运行环境
 #@msg CargoFound=已找到 cargo：
 #@msg CargoMissing=未找到 cargo。请先安装 Rust 工具链（https://rustup.rs），重新打开终端后再运行本脚本。
@@ -213,6 +237,90 @@ if (-not (Test-Path -LiteralPath $ExePath)) {
         exit 1
     }
 }
+
+# ---------------------------------------------------------------------------
+# 2.5 微信操作模式：首次安装询问，之后沿用
+#    dsh   = DSH-电脑自动化（默认，用 DSH 的 cua 工具操作微信窗口）
+#    mouse = 鼠标控制（用 wechat-automation.exe 原有的 UIA / 视觉流程）
+#    保存位置：%LOCALAPPDATA%\wechat-automation\automation-mode.txt
+# ---------------------------------------------------------------------------
+Write-Step (Get-Text "StepMode")
+
+$ModeLocalAppData = $env:LOCALAPPDATA
+if (-not $ModeLocalAppData) { $ModeLocalAppData = [Environment]::GetFolderPath("LocalApplicationData") }
+if (-not $ModeLocalAppData) { $ModeLocalAppData = Join-Path $env:USERPROFILE "AppData\Local" }
+$ModeStateDir = Join-Path $ModeLocalAppData "wechat-automation"
+$ModeFile = Join-Path $ModeStateDir "automation-mode.txt"
+
+function Get-ModeLabel {
+    param([string]$Value)
+    if ($Value -eq "mouse") { return (Get-Text "ModeNameMouse") }
+    return (Get-Text "ModeNameDsh")
+}
+
+$ModeValue = ""
+$ModeSource = ""
+
+if ($Mode) {
+    $RequestedMode = $Mode.Trim().ToLowerInvariant()
+    if ($RequestedMode -eq "dsh" -or $RequestedMode -eq "mouse") {
+        $ModeValue = $RequestedMode
+        $ModeSource = "param"
+    }
+    else {
+        Write-Fail ((Get-Text "ModeInvalidParam") + " " + $Mode)
+        exit 2
+    }
+}
+elseif (Test-Path -LiteralPath $ModeFile) {
+    $SavedMode = ""
+    try { $SavedMode = (Get-Content -LiteralPath $ModeFile -Raw -Encoding UTF8).Trim().ToLowerInvariant() }
+    catch { $SavedMode = "" }
+    if ($SavedMode -eq "dsh" -or $SavedMode -eq "mouse") {
+        $ModeValue = $SavedMode
+        $ModeSource = "existing"
+    }
+}
+
+if (-not $ModeValue) {
+    if ($NoPrompt) {
+        $ModeValue = "dsh"
+        $ModeSource = "default"
+        Write-Host ("       " + (Get-Text "ModeDefault")) -ForegroundColor DarkGray
+    }
+    else {
+        Write-Host ("  " + (Get-Text "ModeIntro")) -ForegroundColor White
+        Write-Host ("  " + (Get-Text "ModeOptionDsh"))
+        Write-Host ("  " + (Get-Text "ModeOptionMouse"))
+        while (-not $ModeValue) {
+            $ModeAnswer = ""
+            try { $ModeAnswer = Read-Host (Get-Text "ModePrompt") }
+            catch { Write-Warn (Get-Text "ModeAskFailed"); $ModeAnswer = "" }
+            if ($null -eq $ModeAnswer) { $ModeAnswer = "" }
+            $ModeAnswer = ([string]$ModeAnswer).Trim()
+            if ($ModeAnswer -eq "" -or $ModeAnswer -eq "1") { $ModeValue = "dsh" }
+            elseif ($ModeAnswer -eq "2") { $ModeValue = "mouse" }
+            else { Write-Warn (Get-Text "ModeInvalid") }
+        }
+        $ModeSource = "new"
+    }
+}
+
+try {
+    New-Item -ItemType Directory -Path $ModeStateDir -Force | Out-Null
+    Set-Content -LiteralPath $ModeFile -Value $ModeValue -Encoding ASCII -NoNewline
+}
+catch {
+    Write-Warn ((Get-Text "ModeWriteFailed") + " " + $_.Exception.Message)
+}
+
+$ModeLabel = Get-ModeLabel $ModeValue
+if ($ModeSource -eq "existing") { Write-Ok ((Get-Text "ModeExisting") + " " + $ModeLabel) }
+elseif ($ModeSource -eq "param") { Write-Ok ((Get-Text "ModeParam") + " " + $ModeLabel) }
+else { Write-Ok ((Get-Text "ModeSaved") + " " + $ModeLabel) }
+Write-Host ("       " + (Get-Text "ModeFile") + " " + $ModeFile) -ForegroundColor DarkGray
+if ($ModeValue -eq "dsh") { Write-Host ("       " + (Get-Text "ModeDshHint")) -ForegroundColor DarkGray }
+else { Write-Host ("       " + (Get-Text "ModeMouseHint")) -ForegroundColor DarkGray }
 
 # ---------------------------------------------------------------------------
 # 3. 配置文件（不存在则生成）
@@ -423,6 +531,8 @@ else {
     Write-Host ("     " + $ExePath + " " + (Get-Text "TestCommand"))
 }
 Write-Host ("  " + (Get-Text "SummaryTip"))
+Write-Host ("  " + (Get-Text "ModeSummary") + " " + $ModeLabel)
+Write-Host ("     " + (Get-Text "ModeChangeTip"))
 Write-Host ""
 
 exit 0
